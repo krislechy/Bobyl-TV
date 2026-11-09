@@ -1,6 +1,7 @@
 package com.bobyl.tv.data
 
 import com.bobyl.tv.data.database.LegacyStorageImport
+import com.bobyl.tv.data.database.PersonalRatingRow
 import com.bobyl.tv.data.database.RoomTestBase
 import kotlinx.coroutines.CancellationException
 import org.junit.Assert.*
@@ -19,18 +20,67 @@ class PersonalRatingsTest : RoomTestBase() {
         assertFalse(first.toString().contains("credential-42"))
         assertNotEquals(first, owner("43"))
     }
-    @Test fun accountsGuestProvidersAndFilmsHaveIndependentValuesAfterRealReopen() = io {
+    @Test fun accountRatingsFollowTheAccountAcrossMirrorsButGuestRatingsStayLocalToTheMirror() = io {
         val ratings = PersonalRatings.withDatabase(database)
         val a = owner("42"); val b = owner("43")
         val guest = PersonalRatingOwner.fromCookies(provider, "")
-        val other = owner("42", "https://another-provider.example/")
-        for ((identity, score) in listOf(a to 7, b to 3, guest to 5, other to 9)) ratings.save(identity, "100", score, { identity }) { Unit }
+        val otherProvider = "https://another-provider.example/"
+        val aOnOtherMirror = owner("42", otherProvider)
+        val guestOnOtherMirror = PersonalRatingOwner.fromCookies(otherProvider, "")
+        for ((identity, score) in listOf(a to 7, b to 3, guest to 5, guestOnOtherMirror to 9)) {
+            ratings.save(identity, "100", score, { identity }) { Unit }
+        }
+        assertEquals(7, ratings.read(aOnOtherMirror, "100"))
+        ratings.save(aOnOtherMirror, "100", 8, { aOnOtherMirror }) { Unit }
         reopen()
         val restarted = PersonalRatings.withDatabase(database)
-        assertEquals(7, restarted.read(PersonalRatingOwner.fromCookies(provider, cookies("42", "new-after-restore")), "100"))
+        assertEquals(8, restarted.read(PersonalRatingOwner.fromCookies(provider, cookies("42", "new-after-restore")), "100"))
         assertEquals(3, restarted.read(b, "100")); assertEquals(5, restarted.read(guest, "100"))
-        assertEquals(9, restarted.read(other, "100")); assertEquals(0, restarted.read(a, "101"))
-        assertEquals(7, restarted.read(a, "${provider}films/100-alias.html"))
+        assertEquals(9, restarted.read(guestOnOtherMirror, "100")); assertEquals(0, restarted.read(a, "101"))
+        assertEquals(8, restarted.read(a, "${provider}films/100-alias.html"))
+    }
+    @Test fun existingMirrorRowsHaveStableFallbackUntilAccountScoreIsSaved() = io {
+        val a = owner("42")
+        val otherProvider = "https://another-provider.example/"
+        val aOnOtherMirror = owner("42", otherProvider)
+        val ratings = PersonalRatings.withDatabase(database)
+        database.storage().putRating(PersonalRatingRow(provider, a.namespace, "100", 7))
+        database.storage().putRating(PersonalRatingRow(otherProvider, a.namespace, "100", 9))
+        assertEquals(9, ratings.read(a, "100"))
+        assertEquals(9, ratings.read(aOnOtherMirror, "100"))
+        ratings.save(a, "100", 4, { a }) { Unit }
+        assertEquals(4, ratings.read(aOnOtherMirror, "100"))
+    }
+    @Test fun archiveImportReplacesMatchingScoresAcrossMirrorsAndCanOnlyBeClaimedOnce() = io {
+        val otherProvider = "https://another-provider.example/"
+        val a = owner("42"); val b = owner("43")
+        val ratings = PersonalRatings.withDatabase(database)
+        ratings.save(a, "100", 4, { a }) { Unit }
+        ratings.save(a, "102", 7, { a }) { Unit }
+        ratings.save(b, "100", 3, { b }) { Unit }
+        assertEquals(LegacyRatingImportResult.Empty, ratings.importArchive(a))
+        val archive = mapOf(
+            "$provider|100" to 8,
+            "$otherProvider|100" to 9,
+            "$otherProvider|101" to 6,
+            "$provider|103" to 12,
+            "$provider|not-a-film" to 7,
+        )
+        LegacyStorageImport(database).migrate(emptyMap<String, Any>(), archive, emptyMap<String, Any>())
+        assertEquals(LegacyRatingImportResult.Imported(2), ratings.importArchive(a))
+        assertEquals(8, ratings.read(a, "100"))
+        assertEquals(6, ratings.read(owner("42", otherProvider), "101"))
+        assertEquals(7, ratings.read(a, "102"))
+        assertEquals(0, ratings.read(a, "103"))
+        assertEquals(3, ratings.read(b, "100"))
+        assertEquals(archive, database.storage().archivedRatings().associate { it.originalKey to it.value })
+        ratings.save(a, "100", 5, { a }) { Unit }
+        reopen()
+        val restarted = PersonalRatings.withDatabase(database)
+        assertEquals(LegacyRatingImportResult.AlreadyImported, restarted.importArchive(owner("42", otherProvider)))
+        assertEquals(LegacyRatingImportResult.AlreadyImported, restarted.importArchive(b))
+        assertEquals(5, restarted.read(a, "100"))
+        assertEquals(3, restarted.read(b, "100"))
     }
     @Test fun ownerlessLegacyValuesAreArchivedWithoutAccountOrGuestFallback() = io {
         val legacy = mapOf("${provider}|100" to 9)
@@ -42,6 +92,23 @@ class PersonalRatingsTest : RoomTestBase() {
         assertEquals(9, database.storage().archivedRatings().single().value)
         assertEquals(legacy.keys.single(), database.storage().archivedRatings().single().originalKey)
         assertEquals(4, ratings.read(a, "100")); assertEquals(0, ratings.read(b, "100"))
+    }
+    @Test fun archiveClaimFailureRollsBackReplacementsAndAllowsRetry() = io {
+        val ratings = PersonalRatings.withDatabase(database)
+        val a = owner("42")
+        ratings.save(a, "100", 4, { a }) { Unit }
+        LegacyStorageImport(database).migrate(
+            emptyMap<String, Any>(), mapOf("$provider|100" to 9), emptyMap<String, Any>(),
+        )
+        database.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER reject_rating_claim BEFORE INSERT ON storage_meta " +
+                "WHEN NEW.key LIKE 'personal_ratings_archive_claim_%' BEGIN SELECT RAISE(ABORT,'fixture failure'); END",
+        )
+        assertTrue(runCatching { ratings.importArchive(a) }.isFailure)
+        assertEquals(4, ratings.read(a, "100"))
+        database.openHelper.writableDatabase.execSQL("DROP TRIGGER reject_rating_claim")
+        assertEquals(LegacyRatingImportResult.Imported(1), ratings.importArchive(a))
+        assertEquals(9, ratings.read(a, "100"))
     }
     @Test fun incompleteOrInvalidCredentialsNeverFallBackToGuest() {
         for (header in listOf("dle_user_id=42", "dle_password=credential", "dle_user_id=bad; dle_password=credential",

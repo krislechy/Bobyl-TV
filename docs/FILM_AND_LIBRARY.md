@@ -20,12 +20,11 @@ Schema, startup gate and legacy handling: [local database](LOCAL_DATABASE.md).
 The preferences contract below describes the legacy source imported by that migration;
 existing values remain untouched as preserved source data.
 
-Personal scores are local device data, separate from the site's aggregate rating
-and vote count. Following the user's account separation request, new entries use
-`v2|provider|owner|filmId` in `personal_ratings`. The owner is a stable hash of the
-server user ID from valid authentication cookies; password/login changes do not
-change that namespace. Guest data has a separate namespace. Incomplete credentials
-produce an error rather than falling back to another account's data.
+Personal scores are local device data. The account namespace is a stable hash of
+the server user ID from valid authentication cookies. Signed-in scores in
+`personal_ratings` are shared across mirrors for the same account. Older
+mirror-specific account scores remain readable when the shared value is missing.
+Guest scores remain scoped to the mirror. Incomplete credentials produce an error.
 
 Reads use the account session fence. A save verifies the expected owner before
 HTTP, fixes its destination, and writes locally only after server success. A later
@@ -34,11 +33,10 @@ failure is reported; the in-memory value may already have changed even when disk
 persistence fails. No server-side recovery/synchronization of personal scores is
 introduced.
 
-Ownerless legacy `provider|filmId` entries remain untouched, without automatic
-attribution or a shared fallback. They are preserved but are not displayed as an
-account's personal scores. Migration to an identified owner requires a separate
-explicit attribution decision. Implementation and verification:
-[personal ratings tests](../app/src/test/java/com/bobyl/tv/data/PersonalRatingsTest.kt).
+Settings can transfer ownerless legacy `provider|filmId` entries into the
+current signed-in account after confirmation. The transfer can run once per local
+database and replaces the account's scores for matching films. The source
+archive is retained.
 
 Live emulator verification: main catalogue without hero, automatic Watch-button focus,
 rating/bookmark surface, creator/cast rows, and authenticated favorite category/film.

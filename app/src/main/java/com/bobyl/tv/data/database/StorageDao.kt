@@ -17,6 +17,8 @@ internal interface StorageDao {
     @Query("SELECT * FROM film_details WHERE provider = :provider AND filmKey = :filmKey") fun details(provider: String, filmKey: String): FilmDetailsRow?
 
     @Query("SELECT * FROM watch_history WHERE provider = :provider ORDER BY updated DESC, rank DESC") fun history(provider: String): List<HistoryRow>
+    @Query("SELECT * FROM watch_history ORDER BY provider, updated DESC, rank DESC, recordId LIMIT :limit")
+    fun historyForBackup(limit: Int): List<HistoryRow>
     @Query("SELECT * FROM watch_history WHERE provider = :provider AND recordId = :id LIMIT 1") fun historyRecord(provider: String, id: String): HistoryRow?
     @Query("SELECT * FROM watch_history WHERE provider = :provider AND filmKey = :filmKey ORDER BY updated DESC, rank DESC") fun historyFilm(provider: String, filmKey: String): List<HistoryRow>
     @Query("SELECT COUNT(*) FROM watch_history WHERE provider = :provider") fun historyCount(provider: String): Int
@@ -27,15 +29,24 @@ internal interface StorageDao {
     @Query("UPDATE watch_history SET watched = :watched WHERE provider = :provider AND filmKey = :filmKey") fun setWatched(provider: String, filmKey: String, watched: Boolean)
     @Query("DELETE FROM watch_history WHERE provider = :provider AND recordId = :id") fun removeHistory(provider: String, id: String)
     @Query("DELETE FROM watch_history WHERE provider = :provider") fun clearHistory(provider: String)
+    @Query("DELETE FROM watch_history WHERE provider = :provider AND recordId NOT IN (SELECT recordId FROM watch_history WHERE provider = :provider ORDER BY updated DESC, rank DESC, recordId LIMIT 500)")
+    fun trimImportedHistory(provider: String)
 
     @Query("SELECT value FROM personal_ratings WHERE provider = :provider AND owner = :owner AND filmId = :filmId") fun rating(provider: String, owner: String, filmId: String): Int?
+    @Query("SELECT value FROM personal_ratings WHERE owner = :owner AND filmId = :filmId ORDER BY CASE WHEN provider = :canonicalProvider THEN 0 ELSE 1 END, provider LIMIT 1")
+    fun accountRating(canonicalProvider: String, owner: String, filmId: String): Int?
+    @Query("SELECT * FROM personal_ratings WHERE owner = :owner AND (:allProviders OR provider = :provider) ORDER BY CASE WHEN provider = :provider THEN 0 ELSE 1 END, provider, filmId LIMIT :limit")
+    fun ratingsForBackup(provider: String, owner: String, allProviders: Boolean, limit: Int): List<PersonalRatingRow>
     @Upsert fun putRating(row: PersonalRatingRow)
+    @Upsert fun putRatings(rows: List<PersonalRatingRow>)
     @Upsert fun archiveRating(row: LegacyRatingRow)
     @Query("SELECT * FROM legacy_ratings_archive ORDER BY originalKey") fun archivedRatings(): List<LegacyRatingRow>
     @Upsert fun archiveImport(row: LegacyImportRow)
     @Query("SELECT * FROM legacy_import_archive ORDER BY source, originalKey") fun archivedImports(): List<LegacyImportRow>
 
     @Query("SELECT * FROM playback_selections WHERE filmId = :filmId") fun selection(filmId: String): PlaybackSelectionRow?
+    @Query("SELECT * FROM playback_selections ORDER BY filmId LIMIT :limit")
+    fun selectionsForBackup(limit: Int): List<PlaybackSelectionRow>
     @Upsert fun putSelection(row: PlaybackSelectionRow)
 
     @Query("SELECT * FROM cache_entries WHERE `key` = :key") fun cache(key: String): CacheRow?

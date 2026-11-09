@@ -127,6 +127,10 @@ internal fun PlaybackSettings(player: String, choosePlayer: (String) -> Unit, co
                 catch (_: Exception) { message = "На устройстве нет экрана загрузок" }
             }
         }
+        SettingsSection("Данные") {
+            LegacyRatingImportSettings(provider)
+            LocalDataBackupSettings(provider)
+        }
         SettingsSection("О приложении") {
             CinematicButton("Поделиться отчётом об ошибке", false) {
                 try {

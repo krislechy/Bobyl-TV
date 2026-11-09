@@ -108,7 +108,7 @@ internal fun AuthSettings(provider: String, auth: AuthRepository, accountState: 
         if (account == null || pendingLogout?.let { it != accountState.accountSession } == true) pendingLogout = null
     }
     pendingLogout?.let { expectedSession ->
-        LogoutConfirmation(dismiss = { pendingLogout = null }) {
+        CompactConfirmation("Выйти из аккаунта?", "Выйти", dismiss = { pendingLogout = null }) {
             pendingLogout = null
             if (!busy && !checking && account != null && accountState.accountSession == expectedSession &&
                 AccountSessionGuard.shared.current(provider) == expectedSession) {
@@ -185,7 +185,8 @@ internal fun AuthSettings(provider: String, auth: AuthRepository, accountState: 
 }
 
 @Composable
-private fun LogoutConfirmation(dismiss: () -> Unit, confirm: () -> Unit) {
+internal fun CompactConfirmation(title: String, action: String, dismiss: () -> Unit, description: String? = null,
+    confirm: () -> Unit) {
     Dialog(dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         CinemaFocusFrameHost {
             val cancelFocus = remember { FocusRequester() }
@@ -200,11 +201,12 @@ private fun LogoutConfirmation(dismiss: () -> Unit, confirm: () -> Unit) {
                 Column(Modifier.widthIn(max = 360.dp).fillMaxWidth()
                     .cinemaSurface(false, shape = RoundedCornerShape(CinemaStyle.PanelCorner)).padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Text("Выйти из аккаунта?", color = CinemaStyle.Text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                    Text(title, color = CinemaStyle.Text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                    if (description != null) Text(description, color = CinemaStyle.Muted, fontSize = 16.sp)
                     CinemaButtonFocusGroup {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)) {
                             CinematicButton("Отмена", false, Modifier.focusRequester(cancelFocus), onClick = dismiss)
-                            CinematicButton("Выйти", true, onClick = confirm)
+                            CinematicButton(action, true, onClick = confirm)
                         }
                     }
                 }

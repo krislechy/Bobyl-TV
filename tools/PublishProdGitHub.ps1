@@ -1,4 +1,19 @@
 param([switch]$Publish, [string]$NotesPath = '')
+
+function Get-PublishFileSha256 {
+    param([Parameter(Mandatory = $true)][string]$LiteralPath)
+    $stream = $null
+    $sha256 = $null
+    try {
+        $stream = [IO.File]::OpenRead($LiteralPath)
+        $sha256 = [Security.Cryptography.SHA256]::Create()
+        return [BitConverter]::ToString($sha256.ComputeHash($stream)).Replace('-', '').ToLowerInvariant()
+    } finally {
+        if ($null -ne $sha256) { $sha256.Dispose() }
+        if ($null -ne $stream) { $stream.Dispose() }
+    }
+}
+
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $toolsRoot = if ($env:BOBYL_TOOLS_ROOT) { $env:BOBYL_TOOLS_ROOT } else { Join-Path (Split-Path -Parent $repoRoot) '.tools' }
@@ -84,7 +99,7 @@ try {
     $manifestPath = Join-Path $outputDirectory 'bobyl-tv-update.json'
     $manifest = [ordered]@{ packageName = 'com.bobyl.tv'; versionCode = [long]$element.versionCode;
         versionName = $element.versionName; apk = $apkName;
-        sha256 = (Get-FileHash -LiteralPath $apkPath -Algorithm SHA256).Hash.ToLowerInvariant() }
+        sha256 = Get-PublishFileSha256 -LiteralPath $apkPath }
     [IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
     $buildLock.Dispose()
     $buildLock = $null
