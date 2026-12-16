@@ -79,8 +79,8 @@ android {
         applicationId = "com.bobyl.tv"
         minSdk = 23
         targetSdk = 35
-        versionCode = 63
-        versionName = "3.1.0"
+        versionCode = 64
+        versionName = "3.1.1"
         buildConfigField("String", "BUILD_DATE", "\"${providers.of(BuildDateSource::class.java) {}.get()}\"")
         testInstrumentationRunner = "com.bobyl.tv.ParityInstrumentation"
     }

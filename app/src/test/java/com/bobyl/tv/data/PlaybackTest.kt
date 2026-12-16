@@ -20,7 +20,8 @@ class PlaybackTest {
         assertEquals(mapOf("id" to "123", "translator_id" to "7", "action" to "get_stream", "season" to "2", "episode" to "9"), PlaybackRequests.episode(film, voice, "2", "9"))
     }
     @Test fun parsesQualityAndChoosesSecondAlternativeLikeOriginal() {
-        assertEquals(listOf(MediaTrack("720p", "https://cdn.example/720.mp4"), MediaTrack("1080p", "https://cdn.example/b.mp4")),
+        assertEquals(listOf(MediaTrack("720p", "https://cdn.example/720.mp4"),
+            MediaTrack("1080p", "https://cdn.example/b.mp4", listOf("https://cdn.example/a.m3u8"))),
             PlaybackParser.tracks("[720p]https://cdn.example/720.mp4,[1080p]https://cdn.example/a.m3u8 or https://cdn.example/b.mp4"))
     }
     @Test fun decodesReferenceMarkerAndBase64() {

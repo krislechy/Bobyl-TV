@@ -8,7 +8,7 @@ import kotlin.io.encoding.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-data class MediaTrack(val label: String, val url: String)
+data class MediaTrack(val label: String, val url: String, val alternatives: List<String> = emptyList())
 data class StreamChoices(val streams: List<MediaTrack>, val subtitles: List<MediaTrack>)
 data class VoiceOption(
     val id: String, val title: String, val ads: String = "", val camrip: String = "",
@@ -41,10 +41,11 @@ object PlaybackParser {
             val end = text.indexOf(']')
             if (!text.startsWith('[') || end < 2) return@mapNotNull null
             val label = Jsoup.parseBodyFragment(text.substring(1, end)).text()
-            // Reference selects the second variant when the provider offers "url or url".
-            val url = text.substring(end + 1).split(" or ").let { alternatives -> alternatives.getOrElse(1) { alternatives[0] } }.trim()
-            if (!isMediaUrl(url)) return@mapNotNull null
-            MediaTrack(label, url)
+            val variants = text.substring(end + 1).split(" or ").map { it.trim() }
+            val valid = variants.filter(::isMediaUrl).distinct()
+            // Keep the existing second-choice preference and retain backups for this quality only.
+            val url = variants.getOrNull(1)?.takeIf { it in valid } ?: valid.firstOrNull() ?: return@mapNotNull null
+            MediaTrack(label, url, valid - url)
         }
     }
 

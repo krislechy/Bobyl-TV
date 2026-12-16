@@ -32,6 +32,8 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.tv.material3.Text
 import com.bobyl.tv.data.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 private enum class PlaybackStep { Voice, Season, Episode, Quality, Subtitles }
@@ -75,12 +77,14 @@ internal fun PlaybackDialog(provider: String, playerPackage: String, title: Stri
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) { error = networkErrorMessage(failure) }
     }
+    var playbackFailure by rememberSaveable { mutableStateOf<String?>(null) }
     var retry by remember { mutableIntStateOf(0) }
     var notice by remember { mutableStateOf("") }
     var autoAdvance by remember { mutableStateOf(false) }
     var lastQuality by rememberSaveable { mutableStateOf("") }
     var lastSubtitle by rememberSaveable { mutableStateOf("") }
     var launchPending by remember { mutableStateOf(false) }
+    var launchJob by remember { mutableStateOf<Job?>(null) }
     var resumePending by rememberSaveable { mutableStateOf(resumeRecord != null) }
     var resumeRecordConsumed by rememberSaveable { mutableStateOf(false) }
     var pendingRecord by rememberSaveable(stateSaver = WatchRecordStateSaver) { mutableStateOf<WatchRecord?>(null) }
@@ -142,16 +146,19 @@ internal fun PlaybackDialog(provider: String, playerPackage: String, title: Stri
                     notice = "Следующая серия: ${next.first}:${next.second}. Получаем актуальный поток…"
                 } else notice = "Просмотр завершён"
             }
-        } else if (result.resultCode == android.app.Activity.RESULT_FIRST_USER) error = "Плеер сообщил об ошибке воспроизведения"
-        else if (result.resultCode == android.app.Activity.RESULT_OK) notice = "Плеер не вернул позицию. Прогресс не изменён."
+        } else if (result.resultCode == android.app.Activity.RESULT_FIRST_USER) {
+            notice = ""
+            playbackFailure = "Не удалось воспроизвести видео."
+        } else if (result.resultCode == android.app.Activity.RESULT_OK) notice = "Плеер не вернул позицию. Прогресс не изменён."
         else notice = "Запуск отменён или плеер не начал воспроизведение."
     }
     fun back() {
+        if (launchPending) launchJob?.cancel()
         autoAdvance = false
         if (step == PlaybackStep.Subtitles) {
             manualQuality = true
             resumePending = false
-        }
+        } else playbackFailure = null
         error = null
         step = when (step) {
             PlaybackStep.Voice -> { dismiss(); return }
@@ -165,20 +172,21 @@ internal fun PlaybackDialog(provider: String, playerPackage: String, title: Stri
         val chosen = stream ?: return
         if (launchPending) return
         error = null
+        playbackFailure = null
         launchPending = true
-        scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) launchPlayback@{
             val ownership = PlaybackLaunchOwnership()
             var preparedResources = false
             try {
                 val downloads = MediaDownloads(context)
                 if (download) {
+                    launchJob = null
                     if (prefs.getBoolean("externalDownload", false)) downloads.external(chosen)
                     else downloads.enqueue(chosen, title, filmId = info.id, provider = provider)
                     if (subtitle != null) downloads.enqueue(subtitle, "$title ${subtitle.label}", subtitle = true,
                         filmId = info.id, provider = provider)
                     notice = "Загрузка передана выбранному загрузчику"
                 } else {
-                    val localSub = if (subtitle != null && prefs.getBoolean("localSubtitles", true)) downloads.subtitle(subtitle) else null
                     // Position belongs to the film/episode, independently of stream URL and quality.
                     // The incoming history snapshot is only valid for the first launch.
                     actions.awaitSettled(actionKey)
@@ -191,6 +199,16 @@ internal fun PlaybackDialog(provider: String, playerPackage: String, title: Stri
                     val chosenPlayer = matched?.playerPackage?.takeIf { it.isNotBlank() } ?: playerPackage
                     val decoder = matched?.decoder?.takeIf { it in listOf(1, 2, 4) }
                         ?: prefs.getInt("mxDecoder", 0).takeIf { it in listOf(1, 2, 4) } ?: 0
+                    val playable = if (chosenPlayer.startsWith("com.mxtech.videoplayer")) {
+                        resolveVideoTrack(chosen)
+                    } else chosen
+                    if (playable == null) {
+                        notice = ""
+                        playbackFailure = "Не удалось подключиться к серверу видео."
+                        return@launchPlayback
+                    }
+                    launchJob = null
+                    val localSub = if (subtitle != null && prefs.getBoolean("localSubtitles", true)) downloads.subtitle(subtitle) else null
                     pendingRecord = WatchRecord(info.id, filmUrl, title, poster, voice?.id.orEmpty(), season, episode, resume,
                         quality = chosen.label, subtitle = subtitle?.label.orEmpty(), playerPackage = chosenPlayer, decoder = decoder)
                     pendingLaunchId = java.util.UUID.randomUUID().toString()
@@ -214,10 +232,9 @@ internal fun PlaybackDialog(provider: String, playerPackage: String, title: Stri
                     if (customSubtitles.isNotEmpty()) {
                         androidx.core.content.ContextCompat.startForegroundService(context, Intent(context, EpisodeRelayService::class.java))
                     }
-                    val intent = externalVideoIntent(context, chosen, subtitle, if (info.isMovie) title else "Сезон $season — Серия $episode • $title", chosenPlayer, resume, localSub, decoder.toByte(), customSubtitles)
-                    directPlaybackUrl = chosen.url
-                    if (prefs.getBoolean("episodeRelay", true) && !info.isMovie &&
-                        mxPlayerTargets(intent).isNotEmpty()) {
+                    val intent = externalVideoIntent(context, playable, subtitle, if (info.isMovie) title else "Сезон $season — Серия $episode • $title", chosenPlayer, resume, localSub, decoder.toByte(), customSubtitles)
+                    directPlaybackUrl = playable.url
+                    if (prefs.getBoolean("episodeRelay", true) && !info.isMovie && mxPlayerTargets(intent).isNotEmpty()) {
                         val selectedVoice = checkNotNull(voice)
                         val selectedSeason = season
                         if (seasons[selectedSeason].isNullOrEmpty()) seasons = repository.seasons(provider, info, selectedVoice)
@@ -227,7 +244,10 @@ internal fun PlaybackDialog(provider: String, playerPackage: String, title: Stri
                         val selectedSubtitle = subtitle?.label
                         // Video and adjacent-subtitle probes share one API response per episode.
                         val sourceCache = mutableMapOf<String, Pair<Long, StreamChoices>>()
-                        choices?.let { sourceCache[episode] = System.currentTimeMillis() to it }
+                        val initialChoices = choices
+                        val initialEpisode = episode
+                        val selectedQuality = chosen.label
+                        initialChoices?.let { sourceCache[initialEpisode] = System.currentTimeMillis() to it }
                         fun sources(number: String): StreamChoices = synchronized(sourceCache) {
                             sourceCache[number]?.takeIf { System.currentTimeMillis() - it.first < 60_000 }?.second
                                 ?: kotlinx.coroutines.runBlocking {
@@ -239,9 +259,16 @@ internal fun PlaybackDialog(provider: String, playerPackage: String, title: Stri
                                 if (selectedSubtitle == null) null else sources(number).subtitles
                                     .firstOrNull { it.label == selectedSubtitle }?.url
                             }) { requestedEpisode ->
-                                    val tracks = sources(requestedEpisode).streams
-                                    tracks.firstOrNull { it.label == chosen.label }?.url
+                                val current = sources(requestedEpisode)
+                                if (requestedEpisode == initialEpisode && current === initialChoices &&
+                                    chosenPlayer.startsWith("com.mxtech.videoplayer")) {
+                                    playable.url
+                                } else {
+                                    val track = current.streams.firstOrNull { it.label == selectedQuality }
                                         ?: error("Выбранное качество недоступно")
+                                    kotlinx.coroutines.runBlocking { resolveVideoTrack(track) }?.url
+                                        ?: error("Не удалось подключиться к серверу видео.")
+                                }
                             }
                         }, adopt = { created ->
                             EpisodeRelayService.relay = created
@@ -278,9 +305,12 @@ internal fun PlaybackDialog(provider: String, playerPackage: String, title: Stri
                         localSubtitlePlayback = false
                     }
                 }
+                launchJob = null
                 launchPending = false
             }
         }
+        launchJob = job
+        job.start()
     }
     LaunchedEffect(step, voice, season, episode, retry) {
         error = null
@@ -386,6 +416,7 @@ internal fun PlaybackDialog(provider: String, playerPackage: String, title: Stri
             Text(title, color = CinemaStyle.Muted, fontSize = 15.sp, maxLines = 2)
             if (launchPending) LoadingIndicator(if (download) "Начинаем загрузку…" else "Подготавливаем плеер…")
             if (notice.isNotBlank()) Text(notice, color = CinemaStyle.Muted)
+            playbackFailure?.let { Text(it, color = Color(0xFFFFB5B9), fontSize = 17.sp) }
             val listShape = RoundedCornerShape(16.dp)
             Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp)
                 .clip(listShape).background(CinemaStyle.Surface)) {
@@ -417,6 +448,7 @@ internal fun PlaybackDialog(provider: String, playerPackage: String, title: Stri
                         }
                         PlaybackStep.Quality -> itemsIndexed(qualityStreams) { index, option ->
                             CinematicButton(option.label, stream == option, if (index == 0) Modifier.focusRequester(firstOptionFocus) else Modifier) {
+                                playbackFailure = null
                                 stream = option
                                 // Keep launch explicit even when there are no subtitle tracks.
                                 step = PlaybackStep.Subtitles
