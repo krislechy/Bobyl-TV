@@ -2,7 +2,6 @@ package com.bobyl.tv
 
 import android.app.Application
 import android.net.Uri
-import android.webkit.CookieManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
@@ -138,7 +137,9 @@ internal class LocalDataBackupViewModel(application: Application) : AndroidViewM
         if (progress.isNotEmpty() || picker != null || pendingImport != null) return
         val session = sessions.current(provider)
         transient = perform("Проверяем аккаунт…", "Не удалось открыть выбор файла.") {
-            val owner = withContext(Dispatchers.IO) { sessions.read(session) { readOwner(session) } }
+            val owner = withContext(Dispatchers.IO) {
+                sessions.read(session) { PersonalRatingOwner.readCurrent(session, sessions) }
+            }
             picker = Picker(action, Target(session, owner))
             try { openPicker() }
             catch (failure: Exception) {
@@ -229,14 +230,10 @@ internal class LocalDataBackupViewModel(application: Application) : AndroidViewM
     }
 
     private suspend fun <T> withTarget(target: Target, operation: (LocalDataBackup) -> T): T = sessions.read(target.session) {
-        if (readOwner(target.session) != target.owner) throw AccountSessionUnavailable("Аккаунт изменился.")
+        if (PersonalRatingOwner.readCurrent(target.session, sessions) != target.owner) {
+            throw AccountSessionUnavailable("Аккаунт изменился.")
+        }
         operation(LocalDataBackup(getApplication<Application>()))
     }
 
-    private fun readOwner(session: AccountSession): PersonalRatingOwner {
-        val (_, cookies) = sessions.requestCookies(session.provider) {
-            CookieManager.getInstance().getCookie(session.provider).orEmpty()
-        }
-        return PersonalRatingOwner.fromCookies(session.provider, cookies)
-    }
 }

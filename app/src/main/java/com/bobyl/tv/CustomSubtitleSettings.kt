@@ -7,12 +7,13 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.tv.material3.Text
 import com.bobyl.tv.data.CustomSubtitles
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 @Composable
@@ -22,12 +23,58 @@ internal fun CustomSubtitleSettings() {
     val scope = rememberCoroutineScope()
     var status by remember { mutableStateOf("") }
     var access by remember { mutableStateOf(storage.hasAccess()) }
-    fun refresh() {
+    var refreshJob by remember { mutableStateOf<Job?>(null) }
+    var showSuccessRequested by remember { mutableStateOf(false) }
+    var importing by remember { mutableStateOf(false) }
+    var importStatus by remember { mutableStateOf("") }
+    fun refresh(showSuccess: Boolean = false) {
+        if (showSuccess) {
+            showSuccessRequested = true
+            if (refreshJob?.isActive == true) return
+        }
+        refreshJob?.cancel()
+        val previouslyHadAccess = access
         access = storage.hasAccess()
-        scope.launch {
-            status = try { storage.ensureDirectory(); "" }
-            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        if (!previouslyHadAccess && access) importStatus = ""
+        refreshJob = scope.launch {
+            status = try {
+                storage.ensureDirectory()
+                if (showSuccessRequested) "Папка доступна" else ""
+            }
+            catch (cancelled: CancellationException) { throw cancelled }
             catch (e: Exception) { e.message ?: "Папка недоступна" }
+            showSuccessRequested = false
+        }
+    }
+    fun importSubtitles() {
+        if (importing) return
+        access = storage.hasAccess()
+        if (!access) {
+            importStatus = "Разрешите доступ к файлам для импорта."
+            return
+        }
+        importing = true
+        importStatus = ""
+        scope.launch {
+            try {
+                val result = storage.importFromUsb()
+                importStatus = when {
+                    result.drives == 0 -> "Флешка не найдена."
+                    result.imported == 0 && result.alreadyPresent == 0 && result.failed == 0 ->
+                        "В корне флешки нет подходящих субтитров."
+                    else -> buildList {
+                        add("Импортировано ${result.imported}")
+                        if (result.alreadyPresent > 0) add("Уже есть ${result.alreadyPresent}")
+                        if (result.failed > 0) add("Ошибок ${result.failed}")
+                    }.joinToString(" · ")
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                importStatus = "Не удалось импортировать субтитры."
+            } finally {
+                importing = false
+            }
         }
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { refresh() }
@@ -47,5 +94,18 @@ internal fun CustomSubtitleSettings() {
         } else permission.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
     }
     if (!access) Text("Для чтения папки субтитров Android запросит доступ ко всем файлам.", color = CinemaStyle.Muted, fontSize = 13.sp)
-    CinematicButton("Проверить папку", false) { refresh() }
+    CinematicButton("Проверить папку", false) { refresh(showSuccess = true) }
+    CinematicButton(
+        if (importing) "Импортируем субтитры…" else "Импортировать с флешки",
+        false,
+        onClick = ::importSubtitles,
+    )
+    Text(
+        "Положите файлы в корень флешки. Начните имя с ID фильма и подчёркивания, например 5104_Русский.srt.",
+        color = CinemaStyle.Muted,
+        fontSize = 14.sp,
+    )
+    if (importStatus.isNotEmpty()) {
+        Text(importStatus, color = if (access) CinemaStyle.Muted else CinemaStyle.Error, fontSize = 14.sp)
+    }
 }

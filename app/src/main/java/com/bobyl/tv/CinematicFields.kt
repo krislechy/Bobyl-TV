@@ -85,12 +85,12 @@ internal fun Input(
                     if (event.type == KeyEventType.KeyDown && event.key in setOf(Key.Enter, Key.NumPadEnter, Key.Spacebar)) {
                         keyboard?.show()
                     }
-                    // At the text boundary, arrows leave the editor for the adjacent TV controls.
-                    // Within the text, keep normal cursor movement and selection.
+                    // Up and Down can leave a single-line editor on TV.
+                    // Left and Right keep normal cursor movement until the text boundary.
                     if (event.type != KeyEventType.KeyDown || !editingValue.selection.collapsed) false
                     else when {
-                        searchField && event.key == Key.DirectionDown -> focusManager.moveFocus(FocusDirection.Down)
-                        searchField && event.key == Key.DirectionUp -> focusManager.moveFocus(FocusDirection.Up)
+                        event.key == Key.DirectionDown -> focusManager.moveFocus(FocusDirection.Down)
+                        event.key == Key.DirectionUp -> focusManager.moveFocus(FocusDirection.Up)
                         event.key == Key.DirectionRight && editingValue.selection.end == value.length -> focusManager.moveFocus(FocusDirection.Right)
                         event.key == Key.DirectionLeft && editingValue.selection.start == 0 -> focusManager.moveFocus(FocusDirection.Left)
                         else -> false

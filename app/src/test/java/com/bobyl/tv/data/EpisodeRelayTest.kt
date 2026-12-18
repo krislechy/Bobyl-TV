@@ -4,6 +4,10 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class EpisodeRelayTest {
     @Test fun adjacentSubtitlesAreEpisodeScopedLazyAndCachedAcrossProbes() {
@@ -59,6 +63,39 @@ class EpisodeRelayTest {
             assertEquals(404, request(relay.urls.getValue("1").replace("/1.mp4", "/999.mp4")).first)
             assertEquals(405, request(relay.urls.getValue("1"), "POST").first)
             assertEquals(listOf("2"), calls)
+        }
+    }
+    @Test fun anotherEpisodeResolvesWhileTheFirstEpisodeIsStillLoading() {
+        val firstStarted = CountDownLatch(1)
+        val releaseFirst = CountDownLatch(1)
+        val calls = ConcurrentHashMap<String, Int>()
+        val clients = Executors.newFixedThreadPool(2)
+        try {
+            EpisodeRelay((1..250).map { it.toString() }) { episode ->
+                calls[episode] = (calls[episode] ?: 0) + 1
+                if (episode == "1") {
+                    firstStarted.countDown()
+                    check(releaseFirst.await(5, TimeUnit.SECONDS))
+                }
+                "https://example.org/$episode.mp4"
+            }.use { relay ->
+                val first = clients.submit<Pair<Int, String?>> { request(relay.urls.getValue("1"), "HEAD") }
+                assertTrue(firstStarted.await(2, TimeUnit.SECONDS))
+                val repeatFirst = clients.submit<Pair<Int, String?>> { request(relay.urls.getValue("1")) }
+                try {
+                    assertEquals(307 to "https://example.org/250.mp4", request(relay.urls.getValue("250")))
+                    assertFalse(first.isDone)
+                } finally {
+                    releaseFirst.countDown()
+                }
+                val expected = 307 to "https://example.org/1.mp4"
+                assertEquals(expected, first.get(2, TimeUnit.SECONDS))
+                assertEquals(expected, repeatFirst.get(2, TimeUnit.SECONDS))
+                assertEquals(mapOf("1" to 1, "250" to 1), calls.toMap())
+            }
+        } finally {
+            releaseFirst.countDown()
+            clients.shutdownNow()
         }
     }
     @Test fun invalidDestinationNeverBecomesRedirect() {

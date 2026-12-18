@@ -21,25 +21,38 @@ internal object PageCache {
     @Synchronized fun generation(): Long = generation
     @Synchronized internal fun durationMillis(): Long = durationMs
 
-    @Synchronized fun get(key: String): Document? {
-        val entry = entries[key] ?: return null
-        if (durationMs == 0L || SystemClock.elapsedRealtime() - entry.created >= durationMs) {
-            entries.remove(key); chars -= entry.html.length; return null
+    fun get(key: String): Document? {
+        val (entry, readGeneration) = synchronized(this) {
+            val entry = entries[key] ?: return null
+            if (durationMs == 0L || SystemClock.elapsedRealtime() - entry.created >= durationMs) {
+                entries.remove(key)
+                chars -= entry.html.length
+                return null
+            }
+            entry to generation
         }
         // Callers get their own mutable DOM, never a shared Document.
-        return ResponseDocument.parse(entry.html, entry.baseUrl)
+        val document = ResponseDocument.parse(entry.html, entry.baseUrl)
+        return synchronized(this) { if (generation == readGeneration) document else null }
     }
 
-    @Synchronized fun put(key: String, document: Document, expectedGeneration: Long) {
-        if (durationMs == 0L || generation != expectedGeneration) return
+    fun put(key: String, document: Document, expectedGeneration: Long) {
+        synchronized(this) {
+            if (durationMs == 0L || generation != expectedGeneration) return
+        }
         val html = document.outerHtml()
         if (html.length > MAX_CHARS) return
-        entries.remove(key)?.let { chars -= it.html.length }
-        entries[key] = Entry(html, document.baseUri(), SystemClock.elapsedRealtime())
-        chars += html.length
-        while (chars > MAX_CHARS || entries.size > 64) {
-            val iterator = entries.entries.iterator()
-            chars -= iterator.next().value.html.length; iterator.remove()
+        val baseUrl = document.baseUri()
+        synchronized(this) {
+            if (durationMs == 0L || generation != expectedGeneration) return
+            entries.remove(key)?.let { chars -= it.html.length }
+            entries[key] = Entry(html, baseUrl, SystemClock.elapsedRealtime())
+            chars += html.length
+            while (chars > MAX_CHARS || entries.size > 64) {
+                val iterator = entries.entries.iterator()
+                chars -= iterator.next().value.html.length
+                iterator.remove()
+            }
         }
     }
 }

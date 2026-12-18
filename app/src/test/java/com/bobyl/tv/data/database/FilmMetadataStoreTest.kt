@@ -31,6 +31,54 @@ class FilmMetadataStoreTest : RoomTestBase() {
         assertEquals(123L, restored.positionMs)
         assertNull(store.readFilm("https://other.example/", "42"))
     }
+    @Test fun unchangedFilmRowsAvoidWritesButMissingAndChangedRowsAreStored() = io {
+        val existing = film()
+        val missing = existing.copy(id = "43", url = "${provider}films/43-other.html")
+        FilmMetadataStore(database).rememberFilms(provider, listOf(existing))
+        val saved = database.storage().film(provider, "42")
+        reopen()
+        val sql = database.openHelper.writableDatabase
+        sql.execSQL("CREATE TRIGGER reject_duplicate_film_insert BEFORE INSERT ON films " +
+            "WHEN NEW.filmKey = '42' BEGIN SELECT RAISE(ABORT, 'duplicate write'); END")
+        sql.execSQL("CREATE TRIGGER reject_duplicate_film_update BEFORE UPDATE ON films " +
+            "WHEN NEW.filmKey = '42' BEGIN SELECT RAISE(ABORT, 'duplicate write'); END")
+        val store = FilmMetadataStore(database)
+        store.rememberFilms(provider, listOf(existing))
+        store.rememberFilms(provider, listOf(existing, missing))
+        assertEquals(saved, database.storage().film(provider, "42"))
+        assertEquals(missing, store.readFilm(provider, "43"))
+
+        sql.execSQL("DROP TRIGGER reject_duplicate_film_insert")
+        sql.execSQL("DROP TRIGGER reject_duplicate_film_update")
+        val changed = existing.copy(title = "Corrected")
+        store.rememberFilms(provider, listOf(existing, changed))
+        assertEquals(changed, store.readFilm(provider, "42"))
+    }
+
+    @Test fun unchangedDetailAvoidsWritesAndFailedUpdatesCanRetry() = io {
+        val store = FilmMetadataStore(database)
+        val detail = FilmDetails("Title", "Original", poster, "Description", emptyList(), id = "42")
+        store.rememberDetails(provider, detail)
+        val saved = checkNotNull(database.storage().details(provider, "42"))
+        val sql = database.openHelper.writableDatabase
+        sql.execSQL("CREATE TRIGGER reject_detail_insert BEFORE INSERT ON film_details " +
+            "BEGIN SELECT RAISE(ABORT, 'blocked write'); END")
+        sql.execSQL("CREATE TRIGGER reject_detail_update BEFORE UPDATE ON film_details " +
+            "BEGIN SELECT RAISE(ABORT, 'blocked write'); END")
+        store.rememberDetails(provider, detail.copy(personalRating = 10))
+        val changed = detail.copy(title = "Corrected")
+        assertTrue(runCatching { store.rememberDetails(provider, changed) }.isFailure)
+        assertEquals(saved, database.storage().details(provider, "42"))
+
+        sql.execSQL("DROP TRIGGER reject_detail_insert")
+        sql.execSQL("DROP TRIGGER reject_detail_update")
+        store.rememberDetails(provider, changed)
+        assertEquals("Corrected", store.readDetails(provider, "42")?.title)
+        val updated = checkNotNull(database.storage().details(provider, "42"))
+        database.storage().putDetails(updated.copy(codecVersion = 0))
+        store.rememberDetails(provider, changed)
+        assertEquals(1, database.storage().details(provider, "42")?.codecVersion)
+    }
     @Test fun detailArchiveExcludesPlaybackAndAccountFieldsAndProvidesHistoryLabels() = io {
         val store = FilmMetadataStore(database)
         val detail = FilmDetails("Public title", "Original", poster, "Description", listOf("2026"),
@@ -53,6 +101,34 @@ class FilmMetadataStoreTest : RoomTestBase() {
         WatchHistory.withDatabase(database, provider).put(original)
         FilmMetadataStore(database).rememberFilms(provider, listOf(film("Different")))
         assertEquals(original, WatchHistory.withDatabase(database, provider).all().single())
+    }
+
+    @Test fun batchHistoryLabelsPreserveSnapshotOrderAndFieldPrecedence() = io {
+        val store = FilmMetadataStore(database)
+        val history = WatchHistory.withDatabase(database, provider)
+        store.rememberFilms(provider, listOf(film("Catalog title").copy(poster = "")))
+        store.rememberDetails(provider, FilmDetails("Detail title", "", poster, "", emptyList(), id = "42"))
+        database.storage().putDetails(FilmDetailsRow(provider, "43", "unsupported", 2, 0))
+        history.put(WatchRecord("42:1", film().url, "Saved title", "", "", "", "", 5, updated = 3))
+        history.put(WatchRecord("42:2", film().url, "", "", "", "", "", 7, updated = 2))
+        history.put(WatchRecord("43", "${provider}films/43-unknown.html", "", "", "", "", "", 0, updated = 1))
+
+        val records = history.all()
+        assertEquals(listOf("42:1", "42:2", "43"), records.map { it.filmId })
+        assertEquals(listOf("Saved title", "Catalog title", ""), records.map { it.title })
+        assertEquals(listOf(poster, poster, ""), records.map { it.poster })
+        assertEquals(records[0], history.find("42:1"))
+        assertEquals(records.take(2), history.forFilm(film().url))
+    }
+
+    @Test fun historyLabelBatchesIncludeKeysBeyondTheFirstChunk() = io {
+        val store = FilmMetadataStore(database)
+        val otherFilm = film("Other").copy(id = "501", url = "${provider}films/501-other.html")
+        store.rememberFilms(provider, listOf(film(), otherFilm))
+        val references = (1..501).map { it.toString() }.toSet()
+
+        assertEquals(mapOf("42" to ("Title" to poster), "501" to ("Other" to poster)),
+            store.historyLabels(provider, references))
     }
 
     @Test fun sensitiveUrlsNeverReachFilmOrNestedDetailStorageWhilePublicMetadataStillPersists() = io {

@@ -32,11 +32,25 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.tv.material3.Text
 import com.bobyl.tv.data.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-private enum class PlaybackStep { Voice, Season, Episode, Quality, Subtitles }
+internal enum class PlaybackStep { Voice, Season, Episode, Quality, Subtitles }
+
+internal fun PlaybackStep.previous(isMovie: Boolean, seasonHasEpisodes: Boolean): PlaybackStep? = when (this) {
+    PlaybackStep.Voice -> null
+    PlaybackStep.Season -> PlaybackStep.Voice
+    PlaybackStep.Episode -> PlaybackStep.Season
+    PlaybackStep.Quality -> when {
+        isMovie -> PlaybackStep.Voice
+        seasonHasEpisodes -> PlaybackStep.Episode
+        else -> PlaybackStep.Season
+    }
+    PlaybackStep.Subtitles -> PlaybackStep.Quality
+}
 
 /** Network loads belong to the visible step: backing out cancels the previous request. */
 @Composable
@@ -77,9 +91,9 @@ internal fun PlaybackDialog(provider: String, playerPackage: String, title: Stri
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) { error = networkErrorMessage(failure) }
     }
-    var playbackFailure by rememberSaveable { mutableStateOf<String?>(null) }
     var retry by remember { mutableIntStateOf(0) }
     var notice by remember { mutableStateOf("") }
+    var playbackFailure by rememberSaveable { mutableStateOf<String?>(null) }
     var autoAdvance by remember { mutableStateOf(false) }
     var lastQuality by rememberSaveable { mutableStateOf("") }
     var lastSubtitle by rememberSaveable { mutableStateOf("") }
@@ -153,20 +167,13 @@ internal fun PlaybackDialog(provider: String, playerPackage: String, title: Stri
         else notice = "Запуск отменён или плеер не начал воспроизведение."
     }
     fun back() {
-        if (launchPending) launchJob?.cancel()
+        launchJob?.cancel()
         autoAdvance = false
-        if (step == PlaybackStep.Subtitles) {
-            manualQuality = true
-            resumePending = false
-        } else playbackFailure = null
+        resumePending = false
+        if (step == PlaybackStep.Subtitles) manualQuality = true else playbackFailure = null
         error = null
-        step = when (step) {
-            PlaybackStep.Voice -> { dismiss(); return }
-            PlaybackStep.Season -> PlaybackStep.Voice
-            PlaybackStep.Episode -> PlaybackStep.Season
-            PlaybackStep.Quality -> if (info.isMovie) PlaybackStep.Voice else PlaybackStep.Episode
-            PlaybackStep.Subtitles -> PlaybackStep.Quality
-        }
+        val previous = step.previous(info.isMovie, !seasons[season].isNullOrEmpty())
+        if (previous == null) dismiss() else step = previous
     }
     fun launch(subtitle: MediaTrack?) {
         val chosen = stream ?: return
@@ -180,7 +187,6 @@ internal fun PlaybackDialog(provider: String, playerPackage: String, title: Stri
             try {
                 val downloads = MediaDownloads(context)
                 if (download) {
-                    launchJob = null
                     if (prefs.getBoolean("externalDownload", false)) downloads.external(chosen)
                     else downloads.enqueue(chosen, title, filmId = info.id, provider = provider)
                     if (subtitle != null) downloads.enqueue(subtitle, "$title ${subtitle.label}", subtitle = true,
@@ -191,50 +197,51 @@ internal fun PlaybackDialog(provider: String, playerPackage: String, title: Stri
                     // The incoming history snapshot is only valid for the first launch.
                     actions.awaitSettled(actionKey)
                     val saved = resumeRecord?.takeUnless { resumeRecordConsumed }
-                        ?: kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        ?: withContext(Dispatchers.IO) {
                             history.find(info.id)?.takeUnless { it.watched }
                         }
                     val matched = saved?.takeIf { info.isMovie || (it.season == season && it.episode == episode) }
                     val resume = matched?.positionMs ?: 0L
                     val chosenPlayer = matched?.playerPackage?.takeIf { it.isNotBlank() } ?: playerPackage
-                    val decoder = matched?.decoder?.takeIf { it in listOf(1, 2, 4) }
-                        ?: prefs.getInt("mxDecoder", 0).takeIf { it in listOf(1, 2, 4) } ?: 0
-                    val playable = if (chosenPlayer.startsWith("com.mxtech.videoplayer")) {
-                        resolveVideoTrack(chosen)
-                    } else chosen
+                    val checkDirect = chosenPlayer.startsWith("com.mxtech.videoplayer")
+                    val playable = if (checkDirect) resolveVideoTrack(chosen) else chosen
                     if (playable == null) {
                         notice = ""
                         playbackFailure = "Не удалось подключиться к серверу видео."
                         return@launchPlayback
                     }
-                    launchJob = null
                     val localSub = if (subtitle != null && prefs.getBoolean("localSubtitles", true)) downloads.subtitle(subtitle) else null
+                    val decoder = matched?.decoder?.takeIf { it in listOf(1, 2, 4) }
+                        ?: prefs.getInt("mxDecoder", 0).takeIf { it in listOf(1, 2, 4) } ?: 0
                     pendingRecord = WatchRecord(info.id, filmUrl, title, poster, voice?.id.orEmpty(), season, episode, resume,
                         quality = chosen.label, subtitle = subtitle?.label.orEmpty(), playerPackage = chosenPlayer, decoder = decoder)
                     pendingLaunchId = java.util.UUID.randomUUID().toString()
                     pendingSessionToken = actionKey.session.token
                     // Commit history only when the player returns a confirmed position or completion.
                     // Preparing an intent (or cancelling its chooser) must preserve existing progress.
-                    var customSubtitles = if (info.isMovie) {
-                        try { CustomSubtitles(context).forFilm(info.id) }
+                    val customSubtitles = if (info.isMovie) {
+                        try {
+                            prepareCustomSubtitlePlayback(context, CustomSubtitles(context).forFilm(info.id)) { server ->
+                                EpisodeRelayService.closeSession()
+                                EpisodeRelayService.subtitleServer = server
+                                localSubtitlePlayback = true
+                                preparedResources = true
+                            }
+                        }
                         catch (cancelled: CancellationException) { throw cancelled }
                         catch (_: Exception) {
-                            android.widget.Toast.makeText(context, "Папка дополнительных субтитров недоступна. Проверьте её в настройках.", android.widget.Toast.LENGTH_LONG).show()
+                            android.widget.Toast.makeText(context, "Не удалось подключить дополнительные субтитры.", android.widget.Toast.LENGTH_LONG).show()
                             emptyList()
                         }
                     } else emptyList()
-                    customSubtitles = prepareCustomSubtitlePlayback(context, customSubtitles) { server ->
-                        EpisodeRelayService.closeSession()
-                        EpisodeRelayService.subtitleServer = server
-                        localSubtitlePlayback = true
-                        preparedResources = true
+                    val playbackTitle = if (info.isMovie) title else "Сезон $season — Серия $episode • $title"
+                    val intent = withContext(Dispatchers.IO) {
+                        externalVideoIntent(context, playable, subtitle, playbackTitle, chosenPlayer, resume,
+                            localSub, decoder.toByte(), customSubtitles)
                     }
-                    if (customSubtitles.isNotEmpty()) {
-                        androidx.core.content.ContextCompat.startForegroundService(context, Intent(context, EpisodeRelayService::class.java))
-                    }
-                    val intent = externalVideoIntent(context, playable, subtitle, if (info.isMovie) title else "Сезон $season — Серия $episode • $title", chosenPlayer, resume, localSub, decoder.toByte(), customSubtitles)
                     directPlaybackUrl = playable.url
-                    if (prefs.getBoolean("episodeRelay", true) && !info.isMovie && mxPlayerTargets(intent).isNotEmpty()) {
+                    if (prefs.getBoolean("episodeRelay", true) && !info.isMovie &&
+                        mxPlayerTargets(intent).isNotEmpty()) {
                         val selectedVoice = checkNotNull(voice)
                         val selectedSeason = season
                         if (seasons[selectedSeason].isNullOrEmpty()) seasons = repository.seasons(provider, info, selectedVoice)
@@ -243,16 +250,19 @@ internal fun PlaybackDialog(provider: String, playerPackage: String, title: Stri
                         EpisodeRelayService.closeSession()
                         val selectedSubtitle = subtitle?.label
                         // Video and adjacent-subtitle probes share one API response per episode.
-                        val sourceCache = mutableMapOf<String, Pair<Long, StreamChoices>>()
-                        val initialChoices = choices
+                        class EpisodeSource(var cached: Pair<Long, StreamChoices>? = null)
+                        val sourceCache = episodeIds.associateWith { EpisodeSource() }
                         val initialEpisode = episode
-                        val selectedQuality = chosen.label
-                        initialChoices?.let { sourceCache[initialEpisode] = System.currentTimeMillis() to it }
-                        fun sources(number: String): StreamChoices = synchronized(sourceCache) {
-                            sourceCache[number]?.takeIf { System.currentTimeMillis() - it.first < 60_000 }?.second
-                                ?: kotlinx.coroutines.runBlocking {
-                                    repository.episode(provider, info, selectedVoice, selectedSeason, number)
-                                }.also { sourceCache[number] = System.currentTimeMillis() to it }
+                        val initialChoices = choices
+                        initialChoices?.let { sourceCache.getValue(initialEpisode).cached = System.nanoTime() to it }
+                        fun sources(number: String): StreamChoices {
+                            val source = sourceCache.getValue(number)
+                            return synchronized(source) {
+                                source.cached?.takeIf { System.nanoTime() - it.first < EpisodeSourceTtlNanos }?.second
+                                    ?: kotlinx.coroutines.runBlocking {
+                                        repository.episode(provider, info, selectedVoice, selectedSeason, number)
+                                    }.also { source.cached = System.nanoTime() to it }
+                            }
                         }
                         val relay = acquirePlaybackResource(create = {
                             EpisodeRelay(episodeIds, resolveSubtitle = { number ->
@@ -260,11 +270,10 @@ internal fun PlaybackDialog(provider: String, playerPackage: String, title: Stri
                                     .firstOrNull { it.label == selectedSubtitle }?.url
                             }) { requestedEpisode ->
                                 val current = sources(requestedEpisode)
-                                if (requestedEpisode == initialEpisode && current === initialChoices &&
-                                    chosenPlayer.startsWith("com.mxtech.videoplayer")) {
+                                if (checkDirect && requestedEpisode == initialEpisode && current === initialChoices) {
                                     playable.url
                                 } else {
-                                    val track = current.streams.firstOrNull { it.label == selectedQuality }
+                                    val track = current.streams.firstOrNull { it.label == chosen.label }
                                         ?: error("Выбранное качество недоступно")
                                     kotlinx.coroutines.runBlocking { resolveVideoTrack(track) }?.url
                                         ?: error("Не удалось подключиться к серверу видео.")
@@ -276,8 +285,10 @@ internal fun PlaybackDialog(provider: String, playerPackage: String, title: Stri
                             preparedResources = true
                         })
                         prefs.edit().putInt("episodeRelayLastPort", relay.port).apply()
-                        androidx.core.content.ContextCompat.startForegroundService(context, Intent(context, EpisodeRelayService::class.java))
                         applyEpisodePlaylist(intent, relay, selectedSeason, episode, title, subtitle)
+                    }
+                    if (preparedResources) {
+                        androidx.core.content.ContextCompat.startForegroundService(context, Intent(context, EpisodeRelayService::class.java))
                     }
                     ownership.launch { playerLauncher.launch(intent) }
                     resumeRecordConsumed = true
@@ -326,12 +337,14 @@ internal fun PlaybackDialog(provider: String, playerPackage: String, title: Stri
                     if (choices == null) {
                     busy = true
                     // Resume skips the season picker, but Back and auto-next still need its data.
-                    if (!info.isMovie && seasons.isEmpty()) {
-                        seasons = repository.seasons(provider, info, selectedVoice)
+                        choices = when {
+                            info.isMovie -> repository.movie(provider, info, selectedVoice)
+                            seasons.isEmpty() -> repository.resumeEpisode(provider, info, selectedVoice, season, episode) {
+                                seasons = it
+                            }
+                            else -> prefetch.await(provider, info, selectedVoice, season, episode)
+                                ?: repository.episode(provider, info, selectedVoice, season, episode)
                     }
-                    choices = if (info.isMovie) repository.movie(provider, info, selectedVoice)
-                        else prefetch.await(provider, info, selectedVoice, season, episode)
-                            ?: repository.episode(provider, info, selectedVoice, season, episode)
                     }
                 }
                 else -> Unit
@@ -603,8 +616,6 @@ internal fun externalVideoIntent(context: Context, stream: MediaTrack, subtitle:
     return intent
 }
 
-/** Append after MX-specific configuration so it cannot replace the additional tracks. */
-@Suppress("DEPRECATION")
 /** MX ignores content:// subtitle extras; every build needs session HTTP URLs. */
 internal suspend fun prepareCustomSubtitlePlayback(
     context: android.content.Context,
@@ -615,10 +626,10 @@ internal suspend fun prepareCustomSubtitlePlayback(
     val server = acquirePlaybackResource(interruptible = true, create = {
         check(tracks.size <= 32) { "В папке слишком много субтитров (максимум 32)" }
         var total = 0L
+        val buffer = ByteArray(8192)
         val snapshots = tracks.map { track ->
             val bytes = context.contentResolver.openInputStream(track.uri)?.use { input ->
                 val output = java.io.ByteArrayOutputStream()
-                val buffer = ByteArray(8192)
                 while (true) {
                     val count = input.read(buffer)
                     if (count < 0) break
@@ -630,11 +641,13 @@ internal suspend fun prepareCustomSubtitlePlayback(
             } ?: error("Не удалось открыть локальные субтитры")
             track.name to bytes
         }
-        LocalSubtitleServer(snapshots)
+        LocalSubtitleServer.fromOwnedSnapshots(snapshots)
     }, adopt = adopt)
     return tracks.mapIndexed { index, track -> track.copy(uri = Uri.parse(server.urls[index])) }
 }
 
+/** Append after MX-specific configuration so it cannot replace the additional tracks. */
+@Suppress("DEPRECATION")
 internal fun appendCustomSubtitles(intent: Intent, tracks: List<CustomSubtitle>) {
     if (tracks.isEmpty()) return
     val existing = intent.getParcelableArrayExtra("subs").orEmpty().filterIsInstance<Uri>()

@@ -17,6 +17,8 @@ import org.json.JSONObject
 /** Public descriptive metadata only. Playback URLs and account-derived fields are never serialized. */
 internal class FilmMetadataStore(private val database: BobylDatabase) {
     companion object {
+        // Leave one binding for the provider and stay below older SQLite's 999-variable limit.
+        private const val FilmKeysPerQuery = 500
         @Volatile private var installed: FilmMetadataStore? = null
         fun from(context: Context) = FilmMetadataStore(AppStorage.database(context))
         fun install(store: FilmMetadataStore) { installed = store }
@@ -26,9 +28,30 @@ internal class FilmMetadataStore(private val database: BobylDatabase) {
     suspend fun rememberFilms(provider: String, films: List<CatalogFilm>) = withContext(Dispatchers.IO) {
         val origin = CatalogUrls.provider(provider)
         if (!publicUrls(origin)) return@withContext
-        database.storage().putFilms(films.filter { publicUrls(it.url, it.poster) }.map { film ->
-            FilmRow(origin, filmKey(film.url.ifBlank { film.id }), film.id, film.url, film.title, film.poster,
-                film.metadata, film.badge, film.kind, film.rating, System.currentTimeMillis()) })
+        val now = System.currentTimeMillis()
+        val rows = films.asSequence()
+            .filter { publicUrls(it.url, it.poster) }
+            .map { film ->
+                FilmRow(origin, filmKey(film.url.ifBlank { film.id }), film.id, film.url, film.title, film.poster,
+                    film.metadata, film.badge, film.kind, film.rating, now)
+            }
+            .associateBy { it.filmKey }.values
+        val batches = rows.chunked(FilmKeysPerQuery)
+        val dao = database.storage()
+        if (batches.all { dao.changedFilms(origin, it).isEmpty() }) return@withContext
+        database.runInTransaction {
+            // Recheck after acquiring the write transaction. Another load may have saved these rows.
+            for (batch in batches) {
+                val changed = dao.changedFilms(origin, batch)
+                if (changed.isNotEmpty()) dao.putFilms(changed)
+            }
+        }
+    }
+    private fun StorageDao.changedFilms(provider: String, rows: List<FilmRow>): List<FilmRow> {
+        val existing = films(provider, rows.map { it.filmKey }).associateBy { it.filmKey }
+        return rows.filter { row ->
+            existing[row.filmKey]?.copy(updatedAtMs = row.updatedAtMs) != row
+        }
     }
     suspend fun readFilm(provider: String, reference: String): CatalogFilm? = withContext(Dispatchers.IO) {
         database.storage().film(CatalogUrls.provider(provider), filmKey(reference))?.let {
@@ -39,22 +62,46 @@ internal class FilmMetadataStore(private val database: BobylDatabase) {
         if (details.id.isBlank()) return@withContext
         val origin = CatalogUrls.provider(provider)
         if (!publicUrls(origin)) return@withContext
-        database.storage().putDetails(FilmDetailsRow(origin, filmKey(details.id),
-            detailsJson(details).toString(), 1, System.currentTimeMillis()))
+        val row = FilmDetailsRow(origin, filmKey(details.id), detailsJson(details).toString(), 1, System.currentTimeMillis())
+        val dao = database.storage()
+        if (dao.details(origin, row.filmKey)?.copy(updatedAtMs = row.updatedAtMs) == row) return@withContext
+        database.runInTransaction {
+            if (dao.details(origin, row.filmKey)?.copy(updatedAtMs = row.updatedAtMs) != row) dao.putDetails(row)
+        }
     }
     suspend fun readDetails(provider: String, reference: String): FilmDetails? = withContext(Dispatchers.IO) {
         database.storage().details(CatalogUrls.provider(provider), filmKey(reference))?.takeIf { it.codecVersion == 1 }
             ?.let { readDetailsJson(JSONObject(it.payload)) }
     }
     /** IO-only labels for old/incomplete history snapshots. Fresh membership is never inferred here. */
-    internal fun historyLabels(provider: String, reference: String): Pair<String, String>? {
+    internal fun historyLabels(provider: String, references: Set<String>): Map<String, Pair<String, String>> {
+        if (references.isEmpty()) return emptyMap()
         val origin = CatalogUrls.provider(provider)
-        val key = filmKey(reference)
-        val film = database.storage().film(origin, key)
-        if (film != null && film.title.isNotBlank() && film.poster.isNotBlank()) return film.title to film.poster
-        val detail = database.storage().details(origin, key)?.takeIf { it.codecVersion == 1 }?.let { JSONObject(it.payload) }
-        return if (film != null || detail != null) (film?.title?.takeIf { it.isNotBlank() } ?: detail?.optString("title").orEmpty()) to
-            (film?.poster?.takeIf { it.isNotBlank() } ?: detail?.optString("poster").orEmpty()) else null
+        val keysByReference = references.associateWith(::filmKey)
+        val dao = database.storage()
+        val labelsByKey = mutableMapOf<String, Pair<String, String>>()
+        for (keys in keysByReference.values.distinct().chunked(FilmKeysPerQuery)) {
+            val films = dao.filmHistoryLabels(origin, keys).associateBy { it.filmKey }
+            val missingLabels = keys.filter { key ->
+                val film = films[key]
+                film == null || film.title.isBlank() || film.poster.isBlank()
+            }
+            val details = if (missingLabels.isEmpty()) emptyMap() else dao.filmDetailsForHistory(origin, missingLabels)
+                .filter { it.codecVersion == 1 }.associateBy { it.filmKey }
+            for (key in keys) {
+                val film = films[key]
+                val detail = details[key]?.let { JSONObject(it.payload) }
+                if (film == null && detail == null) continue
+                val title = film?.title?.takeIf { it.isNotBlank() } ?: detail?.optString("title").orEmpty()
+                val poster = film?.poster?.takeIf { it.isNotBlank() } ?: detail?.optString("poster").orEmpty()
+                labelsByKey[key] = title to poster
+            }
+        }
+        return buildMap {
+            for ((reference, key) in keysByReference) {
+                labelsByKey[key]?.let { put(reference, it) }
+            }
+        }
     }
 }
 

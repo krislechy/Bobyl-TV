@@ -24,9 +24,9 @@ class WatchHistory private constructor(private val database: BobylDatabase, prov
     fun find(id: String): WatchRecord? = dao.historyRecord(key, id)?.let { labelled(listOf(it)).single() }
     fun forFilm(urlOrKey: String): List<WatchRecord> = labelled(dao.historyFilm(key, historyFilmKey(urlOrKey)))
     private fun labelled(rows: List<HistoryRow>): List<WatchRecord> {
-        val metadata = FilmMetadataStore(database)
-        val labels = rows.asSequence().filter { it.title.isBlank() || it.poster.isBlank() }.map { it.filmKey }
-            .distinct().associateWith { metadata.historyLabels(key, it) }
+        val missingLabels = rows.asSequence().filter { it.title.isBlank() || it.poster.isBlank() }
+            .map { it.filmKey }.toSet()
+        val labels = FilmMetadataStore(database).historyLabels(key, missingLabels)
         return rows.map { row ->
             val record = row.record()
             labels[row.filmKey]?.let { (title, poster) ->

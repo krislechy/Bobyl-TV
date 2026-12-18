@@ -8,6 +8,10 @@ import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
+
+internal val EpisodeSourceTtlNanos = TimeUnit.SECONDS.toNanos(60)
+private val SubtitleExtensions = setOf("srt", "ass", "ssa", "vtt")
 
 /** Loopback-only, session-scoped redirect server. Never forwards account cookies to players. */
 class EpisodeRelay(
@@ -16,23 +20,31 @@ class EpisodeRelay(
     private val resolve: (String) -> String,
 ) : AutoCloseable {
     private val token = UUID.randomUUID().toString()
-    init { require(episodes.isNotEmpty() && episodes.all { it.matches(Regex("[0-9]+")) }) }
+    init { require(episodes.isNotEmpty() && episodes.all { it.isNotEmpty() && it.all { digit -> digit in '0'..'9' } }) }
     private val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
     val port: Int get() = server.localPort
+    private val origin = "http://127.0.0.1:${server.localPort}"
+    private val routePrefix = "/$token/"
     private val workers = Executors.newFixedThreadPool(3)
     // MX probes several adjacent subtitle extensions concurrently.
     private val slots = Semaphore(32)
     private val sockets: MutableSet<Socket> = Collections.newSetFromMap(ConcurrentHashMap<Socket, Boolean>())
-    private val resolved = ConcurrentHashMap<String, Pair<Long, String>>()
+    private class Resolution {
+        var video: CachedUrl<String>? = null
+        var subtitle: CachedUrl<String?>? = null
+    }
+    private data class CachedUrl<T>(val storedAt: Long, val url: T) {
+        fun fresh(): Boolean = System.nanoTime() - storedAt < EpisodeSourceTtlNanos
+    }
+    private val resolutions = ConcurrentHashMap(episodes.associateWith { Resolution() })
     private val knownUrls = ConcurrentHashMap<String, String>()
-    private val subtitles = ConcurrentHashMap<String, Pair<Long, String?>>()
-    val urls = episodes.associateWith { "http://127.0.0.1:${server.localPort}/$token/$it.mp4" }
+    val urls = episodes.associateWith { "$origin$routePrefix$it.mp4" }
     fun subtitleUrl(episode: String, source: String): String {
-        require(episode in episodes)
+        require(episode in urls)
         return urls.getValue(episode).removeSuffix("mp4") + subtitleExtension(source)
     }
     private fun subtitleExtension(source: String): String = java.net.URI(source).path.orEmpty()
-        .substringAfterLast('.', "srt").lowercase().takeIf { it in listOf("srt", "ass", "ssa", "vtt") } ?: "srt"
+        .substringAfterLast('.', "srt").lowercase().takeIf { it in SubtitleExtensions } ?: "srt"
     init {
         Thread({
             while (!server.isClosed) {
@@ -40,53 +52,58 @@ class EpisodeRelay(
                 if (!slots.tryAcquire()) { socket.close(); continue }
                 sockets.add(socket)
                 try { workers.execute {
-                    try { serve(socket) } finally { sockets.remove(socket); socket.close(); slots.release() }
-                } } catch (_: Exception) { sockets.remove(socket); socket.close(); slots.release() }
+                    try { serve(socket) } finally { sockets.remove(socket); runCatching { socket.close() }; slots.release() }
+                } } catch (_: Exception) { sockets.remove(socket); runCatching { socket.close() }; slots.release() }
             }
         }, "Bobyl-episode-relay").apply { isDaemon = true; start() }
     }
-    fun episodeFor(url: String?): String? = urls.entries.firstOrNull { it.value == url }?.key
-        ?: url?.let { knownUrls[it] }
+    fun episodeFor(url: String?): String? {
+        if (url == null) return null
+        val localPrefix = "$origin$routePrefix"
+        if (url.startsWith(localPrefix) && url.endsWith(".mp4")) {
+            val episode = url.substring(localPrefix.length, url.length - 4)
+            if (episode in urls) return episode
+        }
+        return knownUrls[url]
+    }
 
     private fun serve(socket: Socket) {
         try {
             socket.soTimeout = 5000
-            val input = socket.getInputStream()
-            val bytes = ArrayList<Byte>()
-            while (bytes.size < 8192) {
-                val b = input.read()
-                if (b < 0) return
-                bytes.add(b.toByte())
-                if (bytes.size >= 4 && bytes.takeLast(4) == listOf<Byte>(13, 10, 13, 10)) break
+            val request = when (val read = readLoopbackHttpRequest(socket.getInputStream())) {
+                is LoopbackHttpRequest.Complete -> read
+                LoopbackHttpRequest.HeaderLimitReached -> { reply(socket, "431 Request Header Fields Too Large"); return }
+                null -> return
             }
-            val request = bytes.toByteArray().toString(Charsets.US_ASCII).substringBefore("\r\n").split(' ')
-            val method = request.getOrNull(0)
-            val path = request.getOrNull(1)
-            val episode = episodes.firstOrNull { number ->
-                listOf("mp4", "srt", "ass", "ssa", "vtt").any { path == "/$token/$number.$it" }
+            if (!request.isRead) { reply(socket, "405 Method Not Allowed"); return }
+            val name = request.path?.takeIf { it.startsWith(routePrefix) }?.removePrefix(routePrefix).orEmpty()
+            val episode = name.substringBeforeLast('.', "")
+            val extension = name.substringAfterLast('.', "")
+            val resolution = resolutions[episode]
+            if (resolution == null || (extension != "mp4" && extension !in SubtitleExtensions)) {
+                reply(socket, "404 Not Found")
+                return
             }
-            if (method !in listOf("GET", "HEAD")) { reply(socket, "405 Method Not Allowed"); return }
-            if (episode == null) { reply(socket, "404 Not Found"); return }
-            if (path != "/$token/$episode.mp4") {
-                val subtitle = synchronized(subtitles) {
-                    val cached = subtitles[episode]?.takeIf { System.currentTimeMillis() - it.first < 60_000 }
-                    if (cached != null) cached.second else resolveSubtitle?.invoke(episode).also {
+            if (extension != "mp4") {
+                val subtitle = synchronized(resolution) {
+                    val cached = resolution.subtitle?.takeIf { it.fresh() }
+                    if (cached != null) cached.url else resolveSubtitle?.invoke(episode).also {
                         if (it != null) require(PlaybackParser.isMediaUrl(it) && '\r' !in it && '\n' !in it)
-                        subtitles[episode] = System.currentTimeMillis() to it
+                        resolution.subtitle = CachedUrl(System.nanoTime(), it)
                     }
                 }
-                if (subtitle == null || path != "/$token/$episode.${subtitleExtension(subtitle)}") {
+                if (subtitle == null || extension != subtitleExtension(subtitle)) {
                     reply(socket, "404 Not Found"); return
                 }
                 reply(socket, "307 Temporary Redirect", "Location: $subtitle\r\n")
                 return
             }
             // Coalesce MX's HEAD/GET and Range probes; expire URLs independently of catalog cache.
-            val url = synchronized(resolved) {
-                resolved[episode]?.takeIf { System.currentTimeMillis() - it.first < 60_000 }?.second
+            val url = synchronized(resolution) {
+                resolution.video?.takeIf { it.fresh() }?.url
                     ?: resolve(episode).also {
                         require(PlaybackParser.isMediaUrl(it) && '\r' !in it && '\n' !in it)
-                        resolved[episode] = System.currentTimeMillis() to it
+                        resolution.video = CachedUrl(System.nanoTime(), it)
                         knownUrls[it] = episode
                     }
             }
@@ -101,9 +118,10 @@ class EpisodeRelay(
     }
     override fun close() {
         server.close()
-        sockets.forEach { runCatching { it.close() } }
         workers.shutdownNow()
-        resolved.clear(); knownUrls.clear()
-        subtitles.clear()
+        sockets.forEach { runCatching { it.close() } }
+        sockets.clear()
+        resolutions.clear()
+        knownUrls.clear()
     }
 }

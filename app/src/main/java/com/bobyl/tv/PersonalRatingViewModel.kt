@@ -38,10 +38,7 @@ internal class PersonalRatingViewModel(application: Application, private val act
                 val reading = withContext(Dispatchers.IO) {
                     require(CatalogUrls.provider(provider) == actionKey.session.provider)
                     sessions.read(actionKey.session) {
-                        val (_, cookies) = sessions.requestCookies(actionKey.session.provider) {
-                            android.webkit.CookieManager.getInstance().getCookie(actionKey.session.provider).orEmpty()
-                        }
-                        val owner = PersonalRatingOwner.fromCookies(actionKey.session.provider, cookies)
+                        val owner = PersonalRatingOwner.readCurrent(actionKey.session, sessions)
                         PersonalRatingReading(owner, ratings.read(owner, filmId))
                     }
                 }

@@ -1,6 +1,7 @@
 package com.bobyl.tv.data
 
 import android.content.Context
+import android.webkit.CookieManager
 import com.bobyl.tv.data.database.AppStorage
 import com.bobyl.tv.data.database.BobylDatabase
 import com.bobyl.tv.data.database.LegacyRatingRow
@@ -16,6 +17,14 @@ internal data class PersonalRatingOwner private constructor(val provider: String
     val isGuest: Boolean get() = namespace == "guest"
 
     companion object {
+        /** The caller holds the account session guard for this operation. */
+        fun readCurrent(session: AccountSession, sessions: AccountSessionGuard): PersonalRatingOwner {
+            val (_, cookies) = sessions.requestCookies(session.provider) {
+                CookieManager.getInstance().getCookie(session.provider).orEmpty()
+            }
+            return fromCookies(session.provider, cookies)
+        }
+
         fun fromCookies(provider: String, header: String): PersonalRatingOwner {
             val origin = CatalogUrls.provider(provider)
             val credentials = AccountSessionGuard.credentials(header)

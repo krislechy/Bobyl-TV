@@ -64,7 +64,8 @@ internal fun SkeletonLoadingTheme(content: @Composable () -> Unit) {
         onDispose { context.contentResolver.unregisterContentObserver(observer); lifecycle.removeObserver(listener) }
     }
     val still = remember { mutableFloatStateOf(.7f) }
-    val pulse = if (clock.users > 0 && motion) {
+    val hasPlaceholders by remember(clock) { derivedStateOf { clock.users > 0 } }
+    val pulse = if (hasPlaceholders && motion) {
         val transition = rememberInfiniteTransition(label = "skeleton")
         transition.animateFloat(.62f, .86f, infiniteRepeatable(tween(1200, easing = LinearEasing), RepeatMode.Reverse), label = "pulse")
     } else still

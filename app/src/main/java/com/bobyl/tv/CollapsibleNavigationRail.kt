@@ -23,6 +23,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -72,11 +74,15 @@ internal fun CollapsibleNavigationRail(destinations: List<RailDestination>, sele
         expanded = false // Focus stays on the same item; focus alone never holds the drawer open.
     }
     val motion = cinemaMotionEnabled()
-    val expansion by animateFloatAsState(if (expanded) 1f else 0f,
+    val expansion = animateFloatAsState(if (expanded) 1f else 0f,
         tween(if (motion) 220 else 0, easing = CubicBezierEasing(.23f, 1f, .32f, 1f)), label = "navigation-rail")
-    val width = CollapsedRailWidth + (ExpandedRailWidth - CollapsedRailWidth) * expansion
     CinemaButtonFocusGroup {
-        Column(modifier.width(width).fillMaxHeight().cinemaFilmViewport()
+        Column(modifier.layout { measurable, constraints ->
+            val width = CollapsedRailWidth + (ExpandedRailWidth - CollapsedRailWidth) * expansion.value
+            val px = constraints.constrainWidth(width.roundToPx())
+            val child = measurable.measure(constraints.copy(minWidth = px, maxWidth = px))
+            layout(child.width, child.height) { child.place(0, 0) }
+        }.fillMaxHeight().cinemaFilmViewport()
             .focusRequester(focusRequester)
             .onFocusChanged { state ->
                 val entered = state.hasFocus && !hasFocus
@@ -149,7 +155,7 @@ internal fun CollapsibleNavigationRail(destinations: List<RailDestination>, sele
 }
 
 @Composable
-private fun CollapsibleRailItem(item: RailDestination, selected: Boolean, expansion: Float, badge: Int,
+private fun CollapsibleRailItem(item: RailDestination, selected: Boolean, expansion: State<Float>, badge: Int,
     onActivity: () -> Unit, onClick: () -> Unit, avatar: String = "", account: Boolean = false, modifier: Modifier = Modifier) {
     var focused by remember { mutableStateOf(false) }
     val interactions = remember { MutableInteractionSource() }
@@ -194,13 +200,13 @@ private fun CollapsibleRailItem(item: RailDestination, selected: Boolean, expans
                 } else Image(painterResource(item.icon), null, Modifier.fillMaxSize(), colorFilter = ColorFilter.tint(foreground))
                 if (badge > 0) {
                     Box(Modifier.align(Alignment.TopEnd).offset(x = 3.dp, y = (-2).dp).size(6.dp)
-                        .graphicsLayer { alpha = 1f - expansion }.background(UpdatesBadgeColor, CircleShape))
+                        .graphicsLayer { alpha = 1f - expansion.value }.background(UpdatesBadgeColor, CircleShape))
                     SeriesCountBadge(badge, Modifier.align(Alignment.TopEnd).offset(x = 6.dp, y = (-6).dp)
-                        .graphicsLayer { alpha = expansion })
+                        .graphicsLayer { alpha = expansion.value })
                 }
             }
             Spacer(Modifier.width(8.dp))
-            Row(Modifier.weight(1f).graphicsLayer { alpha = expansion }, verticalAlignment = Alignment.CenterVertically,
+            Row(Modifier.weight(1f).graphicsLayer { alpha = expansion.value }, verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(item.title, color = foreground, fontSize = 15.sp,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,

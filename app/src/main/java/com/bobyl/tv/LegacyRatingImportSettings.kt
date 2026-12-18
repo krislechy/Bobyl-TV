@@ -1,7 +1,6 @@
 package com.bobyl.tv
 
 import android.app.Application
-import android.webkit.CookieManager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -80,7 +79,7 @@ internal class LegacyRatingImportViewModel(application: Application) : AndroidVi
         preparing = perform("Проверяем аккаунт…") {
             val (owner, unavailable) = withContext(Dispatchers.IO) {
                 sessions.read(session) {
-                    val owner = readOwner(session)
+                    val owner = PersonalRatingOwner.readCurrent(session, sessions)
                     val unavailable = if (owner.isGuest) null
                     else PersonalRatings(getApplication<Application>()).archiveImportUnavailable(owner)
                     owner to unavailable
@@ -104,7 +103,7 @@ internal class LegacyRatingImportViewModel(application: Application) : AndroidVi
         perform("Переносим оценки…") {
             val result = withContext(Dispatchers.IO) {
                 sessions.read(target.session) {
-                    if (readOwner(target.session) != target.owner) {
+                    if (PersonalRatingOwner.readCurrent(target.session, sessions) != target.owner) {
                         throw AccountSessionUnavailable("Аккаунт изменился.")
                     }
                     PersonalRatings(getApplication<Application>()).importArchive(target.owner)
@@ -132,10 +131,4 @@ internal class LegacyRatingImportViewModel(application: Application) : AndroidVi
         }
     }
 
-    private fun readOwner(session: AccountSession): PersonalRatingOwner {
-        val (_, cookies) = sessions.requestCookies(session.provider) {
-            CookieManager.getInstance().getCookie(session.provider).orEmpty()
-        }
-        return PersonalRatingOwner.fromCookies(session.provider, cookies)
-    }
 }

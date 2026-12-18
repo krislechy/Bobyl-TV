@@ -79,8 +79,8 @@ android {
         applicationId = "com.bobyl.tv"
         minSdk = 23
         targetSdk = 35
-        versionCode = 64
-        versionName = "3.1.1"
+        versionCode = 65
+        versionName = "3.2.0"
         buildConfigField("String", "BUILD_DATE", "\"${providers.of(BuildDateSource::class.java) {}.get()}\"")
         testInstrumentationRunner = "com.bobyl.tv.ParityInstrumentation"
     }
@@ -89,6 +89,7 @@ android {
         debug {
             applicationIdSuffix = ".dev"
             versionNameSuffix = "-debug"
+            manifestPlaceholders["relaySmokeEnabled"] = (!devPerformance).toString()
             manifestPlaceholders["appLabel"] = "Бобыль Dev"
             if (devPerformance) {
                 isDebuggable = false

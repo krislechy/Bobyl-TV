@@ -5,7 +5,10 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import java.net.URI
 import kotlin.io.encoding.Base64
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 
 data class MediaTrack(val label: String, val url: String, val alternatives: List<String> = emptyList())
@@ -43,7 +46,7 @@ object PlaybackParser {
             val label = Jsoup.parseBodyFragment(text.substring(1, end)).text()
             val variants = text.substring(end + 1).split(" or ").map { it.trim() }
             val valid = variants.filter(::isMediaUrl).distinct()
-            // Keep the existing second-choice preference and retain backups for this quality only.
+            // Keep the provider's second-choice preference within this quality.
             val url = variants.getOrNull(1)?.takeIf { it in valid } ?: valid.firstOrNull() ?: return@mapNotNull null
             MediaTrack(label, url, valid - url)
         }
@@ -151,5 +154,28 @@ class PlaybackRepository(private val transport: PageTransport = HtmlTransport())
 
     suspend fun episode(provider: String, info: PlaybackInfo, voice: VoiceOption, season: String, episode: String): StreamChoices {
         return request(provider, PlaybackRequests.episode(info, voice, season, episode), PlaybackParser::choices)
+    }
+
+    /** The saved episode IDs let the stream request start while the season list is loading. */
+    internal suspend fun resumeEpisode(
+        provider: String,
+        info: PlaybackInfo,
+        voice: VoiceOption,
+        season: String,
+        episodeNumber: String,
+        onSeasonsLoaded: (Map<String, List<String>>) -> Unit,
+    ): StreamChoices = coroutineScope {
+        val streams = async {
+            try {
+                Result.success(episode(provider, info, voice, season, episodeNumber))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                Result.failure(failure)
+            }
+        }
+        // Keep the list for Back and for a retry when only the stream request fails.
+        onSeasonsLoaded(seasons(provider, info, voice))
+        streams.await().getOrThrow()
     }
 }

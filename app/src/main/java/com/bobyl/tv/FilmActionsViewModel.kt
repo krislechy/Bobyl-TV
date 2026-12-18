@@ -171,10 +171,7 @@ internal class FilmActionsViewModel(application: Application) : AndroidViewModel
     fun rate(key: FilmActionKey, filmId: String, value: Int, expectedOwner: PersonalRatingOwner) = queue.submit(key) { permit ->
         sessions.server(permit) {
             PersonalRatings(getApplication<Application>()).save(expectedOwner, filmId, value, currentOwner = {
-                val (_, cookies) = sessions.requestCookies(key.session.provider) {
-                    android.webkit.CookieManager.getInstance().getCookie(key.session.provider).orEmpty()
-                }
-                PersonalRatingOwner.fromCookies(key.session.provider, cookies)
+                PersonalRatingOwner.readCurrent(key.session, sessions)
             }, submit = { LibraryRepository().rate(key.session.provider, filmId, value) })
         }
     }
@@ -184,17 +181,20 @@ internal class FilmActionsViewModel(application: Application) : AndroidViewModel
         val snapshot = rows.toList()
         return queue.submit(key) { permit ->
             sessions.server(permit) {
-                val local = WatchHistory(application, key.session.provider).setWatched(film, watched)
-                    .firstOrNull { historyFilmKey(it.url) == key.film }
+                val localRecords = WatchHistory(application, key.session.provider).setFilmWatched(film, watched)
+                val local = localRecords.firstOrNull { historyFilmKey(it.url) == key.film }
                 val updated = snapshot.toMutableList()
                 var message = ""
                 try {
-                    for ((index, row) in snapshot.withIndex()) updated[index] = ExtrasRepository().setHistoryWatched(key.session.provider, row, watched)
+                    val repository = ExtrasRepository()
+                    for ((index, row) in snapshot.withIndex()) {
+                        updated[index] = repository.setHistoryWatched(key.session.provider, row, watched)
+                    }
                 } catch (failure: Exception) {
                     currentCoroutineContext().ensureActive()
                     message = "Не удалось обновить историю аккаунта: ${networkErrorMessage(failure)}"
                 } finally {
-                    ServerHistoryChanges.filmChanged(key.session, film.url, listOfNotNull(local), updated)
+                    ServerHistoryChanges.filmChanged(key.session, film.url, localRecords, updated)
                 }
                 WatchedSave(local, updated, message)
             }

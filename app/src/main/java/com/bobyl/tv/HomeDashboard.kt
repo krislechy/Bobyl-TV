@@ -216,7 +216,7 @@ private fun HomeFeatured(update: SeriesUpdate, state: HomeDashboardState, count:
                 repeat(count) { index ->
                     var focused by remember { mutableStateOf(false) }
                     val target = rememberCinemaButtonFocusTarget(focused)
-                    Box(Modifier.size(26.dp).cinemaFilmTarget(target).onFocusChanged { focused = it.isFocused }
+                    Box(Modifier.size(26.dp).cinemaControlOutline(target, focused).onFocusChanged { focused = it.isFocused }
                         .clickable(onClickLabel = "Сериал ${index + 1}") { choose(index) }, contentAlignment = Alignment.Center) {
                         Box(Modifier.size(7.dp).background(if (index == selected) CinemaStyle.Accent else CinemaStyle.Muted.copy(alpha = .55f), CircleShape))
                     }

@@ -62,12 +62,6 @@ internal class StartupViewModel(application: Application) : AndroidViewModel(app
             session = restored
             preparedSessions.value = CatalogUrls.provider(value) to restored
             val ready = contentReady
-            viewModelScope.launch {
-                optional("Локальная история") {
-                    withContext(Dispatchers.IO) { WatchHistory(getApplication(), value).all() }
-                }
-                optional("Плееры") { withContext(Dispatchers.IO) { installedPlayers(getApplication()) } }
-            }
             background = viewModelScope.launch {
                 try { restored.await() }
                 catch (cancelled: CancellationException) { throw cancelled }
@@ -75,6 +69,7 @@ internal class StartupViewModel(application: Application) : AndroidViewModel(app
                     mutablePreparationErrors.update { it + ("Сессия" to networkErrorMessage(failure)) }
                 }
                 ready.await()
+                optional("Плееры") { withContext(Dispatchers.IO) { installedPlayers(getApplication()) } }
                 // One optional network operation at a time, after primary content.
                 if (PageCache.durationMillis() == 0L) return@launch
                 // Home now prepares its real shared models. Do not retry those requests via legacy warming.

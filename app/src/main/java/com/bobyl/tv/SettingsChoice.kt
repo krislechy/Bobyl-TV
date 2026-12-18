@@ -78,10 +78,15 @@ internal fun SettingsChoice(label: String, options: List<Pair<String, String>>, 
         val selectedIndex = choices.indexOfFirst { it.first == selected }.coerceAtLeast(0)
         val listState = rememberLazyListState(initialFirstVisibleItemIndex = selectedIndex)
         val optionFocus = remember { FocusRequester() }
-        LaunchedEffect(Unit) {
-            withFrameNanos { }
-            inputMode.requestInputMode(InputMode.Keyboard)
-            optionFocus.requestFocus()
+        val dialogInputMode = LocalInputModeManager.current
+        val dialogFocused = LocalWindowInfo.current.isWindowFocused
+        var initialFocusApplied by remember { mutableStateOf(false) }
+        LaunchedEffect(dialogFocused, choices.isNotEmpty()) {
+            if (dialogFocused && choices.isNotEmpty() && !initialFocusApplied) {
+                withFrameNanos { }
+                dialogInputMode.requestInputMode(InputMode.Keyboard)
+                initialFocusApplied = optionFocus.requestFocus()
+            }
         }
         val popupModifier = if (compactPopup) Modifier.widthIn(max = 320.dp).fillMaxWidth()
             else Modifier.fillMaxWidth(.62f).heightIn(max = 440.dp)
@@ -128,7 +133,7 @@ internal fun SettingsToggle(label: String, checked: Boolean, toggle: () -> Unit)
     val interaction = remember { MutableInteractionSource() }
     val frameTarget = rememberCinemaButtonFocusTarget(focused)
     Row(Modifier.fillMaxWidth().heightIn(min = 52.dp)
-        .cinemaFilmTarget(frameTarget)
+        .cinemaControlOutline(frameTarget, focused)
         .onFocusChanged { focused = it.isFocused }
         .clickable(interactionSource = interaction, indication = null, onClick = toggle)
         .padding(horizontal = 16.dp, vertical = 12.dp),

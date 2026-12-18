@@ -5,6 +5,7 @@ import androidx.room.Query
 import androidx.room.Upsert
 
 internal data class CacheEvictionEntry(val key: String, val sizeBytes: Long)
+internal data class FilmHistoryLabel(val filmKey: String, val title: String, val poster: String)
 
 /** Synchronous statements are intentionally used only inside IO-owned facades/transactions. */
 @Dao
@@ -13,8 +14,14 @@ internal interface StorageDao {
     @Upsert fun putMeta(row: StorageMeta)
     @Upsert fun putFilms(rows: List<FilmRow>)
     @Query("SELECT * FROM films WHERE provider = :provider AND filmKey = :filmKey") fun film(provider: String, filmKey: String): FilmRow?
+    @Query("SELECT * FROM films WHERE provider = :provider AND filmKey IN (:keys)")
+    fun films(provider: String, keys: List<String>): List<FilmRow>
+    @Query("SELECT filmKey, title, poster FROM films WHERE provider = :provider AND filmKey IN (:keys)")
+    fun filmHistoryLabels(provider: String, keys: List<String>): List<FilmHistoryLabel>
     @Upsert fun putDetails(row: FilmDetailsRow)
     @Query("SELECT * FROM film_details WHERE provider = :provider AND filmKey = :filmKey") fun details(provider: String, filmKey: String): FilmDetailsRow?
+    @Query("SELECT * FROM film_details WHERE provider = :provider AND filmKey IN (:keys)")
+    fun filmDetailsForHistory(provider: String, keys: List<String>): List<FilmDetailsRow>
 
     @Query("SELECT * FROM watch_history WHERE provider = :provider ORDER BY updated DESC, rank DESC") fun history(provider: String): List<HistoryRow>
     @Query("SELECT * FROM watch_history ORDER BY provider, updated DESC, rank DESC, recordId LIMIT :limit")

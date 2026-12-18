@@ -76,13 +76,17 @@ class HtmlTransport : PageTransport {
     }
 
     private fun saveResponseCookies(response: Connection.Response, session: AccountCookieRequest) {
-        val uri = java.net.URI(response.url().toString())
+        val responseUrl = response.url().toString()
+        val responseCookies = response.multiHeaders().entries
+            .filter { it.key.equals("Set-Cookie", ignoreCase = true) }
+            .flatMap { it.value }
+        if (responseCookies.isEmpty()) return
+        val uri = java.net.URI(responseUrl)
         if (CatalogUrls.provider("${uri.scheme}://${uri.rawAuthority}") != session.session.provider) return
         AccountSessionGuard.shared.commitResponse(session) {
-        val cookies = CookieManager.getInstance()
-        response.multiHeaders().filterKeys { it.equals("Set-Cookie", ignoreCase = true) }
-            .values.flatten().forEach { cookies.setCookie(response.url().toString(), it) }
-        cookies.flush()
+            val cookies = CookieManager.getInstance()
+            responseCookies.forEach { cookies.setCookie(responseUrl, it) }
+            cookies.flush()
         }
     }
 

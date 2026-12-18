@@ -2,6 +2,7 @@ package com.bobyl.tv.data
 
 import java.net.HttpURLConnection
 import java.net.URL
+import java.io.IOException
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -27,5 +28,28 @@ class LocalSubtitleServerTest {
     }
     @Test(expected = IllegalArgumentException::class) fun rejectsNonSubtitleFiles() {
         LocalSubtitleServer(listOf("secret.txt" to byteArrayOf(1)))
+    }
+    @Test fun bufferedHeadersKeepExactBodyAndClosedSessionStopsAcceptingRequests() {
+        val original = "fixture subtitle".toByteArray()
+        val url = LocalSubtitleServer(listOf("English.srt" to original)).use { server ->
+            val url = URL(server.urls.single())
+            original.fill(0)
+            val get = (url.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 2000
+                readTimeout = 2000
+                setRequestProperty("User-Agent", "Test subtitle player")
+                setRequestProperty("Accept", "text/plain, text/vtt, */*")
+                setRequestProperty("Accept-Language", "en-US,en;q=0.8")
+            }
+            try { assertEquals("fixture subtitle", get.inputStream.bufferedReader().readText()) }
+            finally { get.disconnect() }
+            url
+        }
+        val afterClose = (url.openConnection() as HttpURLConnection).apply {
+            connectTimeout = 2000
+            readTimeout = 2000
+        }
+        try { assertThrows(IOException::class.java) { afterClose.responseCode } }
+        finally { afterClose.disconnect() }
     }
 }

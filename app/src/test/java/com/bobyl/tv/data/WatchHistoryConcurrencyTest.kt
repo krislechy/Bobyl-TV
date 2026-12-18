@@ -23,7 +23,7 @@ class WatchHistoryConcurrencyTest : RoomTestBase() {
         val history = WatchHistory.withDatabase(database, provider)
         history.put(record(1)); history.put(record(2)); history.put(record(3))
         val film = CatalogFilm("1", record(1).url, "Title 1", "poster-1", "", "", "", "")
-        history.setWatched(film, true)
+        history.setFilmWatched(film, true)
         history.remove("2")
         assertEquals(listOf(record(3), record(1).copy(watched = true)), history.all())
     }
@@ -42,7 +42,7 @@ class WatchHistoryConcurrencyTest : RoomTestBase() {
         assertEquals(500, history.all().size)
         assertNull(history.find("1"))
         val film = CatalogFilm("900", "${provider}films/900-manual.html", "Manual", "poster", "", "", "", "")
-        history.setWatched(film, true)
+        history.setFilmWatched(film, true)
         val manual = history.find("900")!!
         assertEquals(0L, manual.updated)
         assertEquals(0L, manual.positionMs)
@@ -55,7 +55,7 @@ class WatchHistoryConcurrencyTest : RoomTestBase() {
         history.put(record(1, 7)); history.put(record(2, 7))
         history.put(record(1, 7).copy(filmId = "episode:1:3"))
         val film = CatalogFilm("1", record(1).url, "One", "", "", "", "", "")
-        history.setWatched(film, true)
+        history.setFilmWatched(film, true)
         assertEquals(listOf("episode:1:3", "2", "1"), history.all().map { it.filmId })
         assertTrue(history.all().filter { historyFilmKey(it.url) == "1" }.all { it.watched })
         assertFalse(history.find("2")!!.watched)

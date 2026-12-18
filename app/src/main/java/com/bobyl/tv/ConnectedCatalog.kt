@@ -6,11 +6,13 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -260,7 +262,9 @@ internal fun ConnectedCatalog(menu: Int, startup: StartupViewModel, onStartupRea
                     }
                     SettingsSingle {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Box(Modifier.weight(1f)) { Input(providerDraft, "https://hdrzk.org", { providerDraft = it }) }
+                            Box(Modifier.weight(1f)) {
+                                Input(providerDraft, "https://hdrzk.org", { providerDraft = it })
+                            }
                             FieldAction(FieldGlyph.Save, "Сохранить", primary = true, tooltip = true) {
                                 try {
                                     provider = CatalogUrls.provider(providerDraft)
@@ -359,9 +363,9 @@ internal fun ConnectedCatalog(menu: Int, startup: StartupViewModel, onStartupRea
 @Composable
 internal fun PosterCard(film: CatalogFilm, modifier: Modifier, focused: () -> Unit, open: () -> Unit, restore: Boolean = false, onRestored: () -> Unit = {}) {
     val requester = remember { FocusRequester() }
-    val latestOnRestored by rememberUpdatedState(onRestored)
-    val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
     if (restore) {
+        val latestOnRestored by rememberUpdatedState(onRestored)
+        val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
         LaunchedEffect(windowFocused) {
             if (windowFocused) {
                 withFrameNanos { }
@@ -376,25 +380,35 @@ internal fun PosterCard(film: CatalogFilm, modifier: Modifier, focused: () -> Un
             measureCinemaFocusZIndex(measurable, constraints, focusState)
         }
     }
-    val frameTarget = rememberCinemaFilmFocusTarget(isFocused)
     val interactions = remember { MutableInteractionSource() }
-    val pressed by interactions.collectIsPressedAsState()
     Box(modifier.then(focusZIndex).focusRequester(requester)
         .onFocusChanged { isFocused = it.isFocused; if (it.isFocused) focused() }
         .clickable(interactionSource = interactions, indication = null, onClick = open)) {
-    Column(Modifier.fillMaxWidth()) {
-        Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f)
-            .cinemaSurface(isFocused, pressed = pressed, scaleOnFocus = true, focusFrameTarget = frameTarget)) {
-            AsyncImage(film.poster, film.title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        Column(Modifier.fillMaxWidth()) {
+            PosterArtwork(film, focusState, interactions)
+            Spacer(Modifier.height(8.dp))
+            val textStyle = androidx.tv.material3.LocalTextStyle.current
+            BasicText(film.title,
+                style = remember(textStyle) {
+                    textStyle.copy(fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold)
+                },
+                color = { if (focusState.value) CinemaStyle.Accent else CinemaStyle.Text },
+                minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            val metadata = film.badge.ifBlank { film.metadata }
+            if (metadata.isNotBlank()) Text(metadata, color = CinemaStyle.Muted,
+                fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Spacer(Modifier.height(8.dp))
-        Text(film.title, color = if (isFocused) CinemaStyle.Accent else CinemaStyle.Text,
-            fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold,
-            minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        val metadata = film.badge.ifBlank { film.metadata }
-        if (metadata.isNotBlank()) Text(metadata, color = CinemaStyle.Muted,
-            fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
+}
+
+@Composable
+private fun PosterArtwork(film: CatalogFilm, focusState: State<Boolean>, interactions: MutableInteractionSource) {
+    val focused = focusState.value
+    val frameTarget = rememberCinemaFilmFocusTarget(focused)
+    val pressed by interactions.collectIsPressedAsState()
+    Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f)
+        .cinemaSurface(focused, pressed = pressed, scaleOnFocus = true, focusFrameTarget = frameTarget)) {
+        AsyncImage(film.poster, film.title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
     }
 }
 
@@ -506,6 +520,7 @@ private fun DetailsDialogContent(provider: String, playerPackage: String, film: 
                 CinematicButton("Повторить", true) { retry++ }
             }
             details?.let { info ->
+                val scheduleBySeason = remember(info.schedule) { info.schedule.groupBy { it.group } }
                 LaunchedEffect(info.playback, showPlayback, childFilm, linkedCatalog, person, comments, windowFocused, moreMenuOpen, showRatingPrompt, showWatchedDialogs) {
                     if (windowFocused && !showRatingPrompt && !showWatchedDialogs && !moreMenuOpen && !showPlayback && childFilm == null && linkedCatalog == null && person == null && !comments) {
                         withFrameNanos { }
@@ -616,8 +631,8 @@ private fun DetailsDialogContent(provider: String, playerPackage: String, film: 
                         }
                     }
                 }
-                if (info.schedule.isNotEmpty()) {
-                    EpisodeScheduleTable(info.schedule, !actionBusy) { row ->
+                if (scheduleBySeason.isNotEmpty()) {
+                    EpisodeScheduleTable(scheduleBySeason, !actionBusy) { row ->
                         if (!actionBusy) { actionBusy = true; scope.launch {
                             try { ExtrasRepository().watch(provider, row.id); retry++ }
                             catch (cancelled: CancellationException) { throw cancelled }
@@ -776,16 +791,16 @@ private fun RatingSiteIcon(source: String) {
     }
 }
 
-private fun LazyListScope.EpisodeScheduleTable(entries: List<ScheduleEntry>, canMark: Boolean, mark: (ScheduleEntry) -> Unit) {
-    val seasons = entries.groupBy { it.group }
+private fun LazyListScope.EpisodeScheduleTable(
+    seasons: Map<String, List<ScheduleEntry>>, canMark: Boolean, mark: (ScheduleEntry) -> Unit,
+) {
     seasons.entries.forEachIndexed { seasonIndex, (season, rows) ->
-        rows.forEachIndexed { index, entry ->
-            item(key = "schedule:$season:row:${entry.id}:${entry.episode}:$index",
-                contentType = if (index == 0) "schedule-start" else "schedule-row") {
-                // A lazy focus search must meet an episode in the very next item.
-                // Separate non-focusable header items exhaust its beyond-bounds budget
-                // after the large cast row, trapping D-pad Down on the last actor.
-                Column(Modifier.fillMaxWidth().padding(bottom = if (index == rows.lastIndex) 18.dp else 0.dp)) {
+        itemsIndexed(rows,
+            key = { index, entry -> "schedule:$season:row:${entry.id}:${entry.episode}:$index" },
+            contentType = { index, _ -> if (index == 0) "schedule-start" else "schedule-row" },
+        ) { index, entry ->
+            // Keep the first episode focusable immediately below the cast row.
+            Column(Modifier.fillMaxWidth().padding(bottom = if (index == rows.lastIndex) 18.dp else 0.dp)) {
                 if (index == 0) {
                     if (seasonIndex == 0) Text("Сезоны и серии", color = CinemaStyle.Text,
                         fontSize = 22.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(bottom = 18.dp))
@@ -817,7 +832,6 @@ private fun LazyListScope.EpisodeScheduleTable(entries: List<ScheduleEntry>, can
                     entry.releaseDate.ifBlank { "—" },
                     if (entry.watched) "Просмотрено" else "Не отмечено",
                     if (entry.watched) CinemaStyle.Accent else Secondary, rowModifier)
-                }
             }
         }
     }

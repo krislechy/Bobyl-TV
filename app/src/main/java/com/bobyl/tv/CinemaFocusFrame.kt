@@ -2,6 +2,8 @@ package com.bobyl.tv
 
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.runtime.*
@@ -12,6 +14,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -172,21 +175,29 @@ internal class CinemaFilmFrameHost(val windowView: android.view.View? = null) {
     var coordinates: LayoutCoordinates? = null
     var pendingClear: Long? = null
     val buttonGroups = mutableStateListOf<CinemaFilmFrameHost>()
-    fun deferClear(ticket: Long) { pendingClear = ticket; invalidate() }
+    fun deferClear(ticket: Long) {
+        pendingClear = ticket
+        wake.trySend(Unit)
+    }
     fun redraw() { revision = ++revisionCounter }
-    fun invalidate() { redraw(); wake.trySend(Unit) }
+    // Geometry follows scrolling directly. Only a new transition or deferred blur needs a frame clock.
+    fun invalidate() { redraw() }
 }
 
 /** Put INSIDE each native window. Box keeps the original panel's measured size. */
 @Composable
 internal fun CinemaFocusFrameHost(modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
+    if (useLocalTvFocus) {
+        Box(modifier, contentAlignment = Alignment.Center, content = content)
+        return
+    }
     val view = LocalView.current
     val host = remember(view) { CinemaFilmFrameHost(view) }
     CinemaFrameAnimation(host)
     CompositionLocalProvider(LocalFilmFrame provides host, LocalButtonFrame provides null) {
         Box(modifier.onGloballyPositioned { host.coordinates = it; host.invalidate() }, contentAlignment = Alignment.Center) {
             content()
-            Canvas(Modifier.matchParentSize()) {
+            Canvas(Modifier.matchParentSize().graphicsLayer {}) {
                 val root = host.coordinates ?: return@Canvas
                 drawCinemaFrame(host, root)
                 for (group in host.buttonGroups) drawCinemaFrame(group, root)
@@ -287,6 +298,11 @@ private fun rememberCinemaFocusTarget(host: CinemaFilmFrameHost?, focused: Boole
 
 internal fun Modifier.cinemaFilmTarget(target: CinemaFilmFocusTarget?): Modifier =
     if (target == null) this else with(target) { this@cinemaFilmTarget.geometryModifier() }
+
+/** Controls without cinemaSurface need their own outline when no overlay is present. */
+internal fun Modifier.cinemaControlOutline(target: CinemaFilmFocusTarget?, focused: Boolean): Modifier =
+    if (target == null && focused) border(2.dp, CinemaStyle.Focus, RoundedCornerShape(CinemaStyle.Corner))
+    else cinemaFilmTarget(target)
 
 /** Marks the actual lazy viewport without inserting a layout or changing focus. */
 @Composable
